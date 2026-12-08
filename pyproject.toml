@@ -1,0 +1,22 @@
+[project]
+name = "snn-ids"
+version = "0.1.0"
+description = "Spiking-neural-network IDS running on a MikroTik RB2011 (RouterOS script)"
+requires-python = ">=3.11"
+dependencies = [
+  "torch", "snntorch", "numpy", "pandas", "scikit-learn", "pyyaml", "librouteros",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+plots = ["matplotlib"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,121 @@
+# SNN-IDS — single source of truth for every tunable number.
+# Items marked "VERIFY ON CHR" are best guesses for RouterOS 7.10; run routeros/checks.rsc
+# on the CHR and record the verified answer here (and remove the VERIFY note).
+
+sampling:
+  interval_s: 2              # model time step = one sampling interval (logger also supports 1)
+  late_tolerance_s: 0.5      # logger warns when a sample is later than this
+
+# Order matters: it is the input order of the network and the CSV column order.
+features:
+  order: [syn_new, ssh_new, winbox_new, icmp, udp, invalid, psd, conntrack, ssh_fail]
+  # x = min(raw >> shift, cap). Chosen so normal traffic mostly lands in 0..15.
+  # `python -m snn_ids.features fit` suggests shifts from recorded normal traffic.
+  scaling:
+    syn_new:    {shift: 0, cap: 63}
+    ssh_new:    {shift: 0, cap: 63}
+    winbox_new: {shift: 0, cap: 63}
+    icmp:       {shift: 0, cap: 63}
+    udp:        {shift: 0, cap: 63}
+    invalid:    {shift: 0, cap: 63}
+    psd:        {shift: 0, cap: 63}
+    conntrack:  {shift: 3, cap: 63}   # a level, not a delta
+    ssh_fail:   {shift: 0, cap: 63}
+  level_features: [conntrack]          # not differenced
+
+routeros:
+  version: "7.10"
+  # VERIFY ON CHR: property of `/ip firewall connection tracking` holding the entry count.
+  conntrack_path: [ip, firewall, connection, tracking]
+  conntrack_property: total-entries
+  # VERIFY ON CHR: regex (POSIX, used with RouterOS `~`) for SSH login-failure log lines.
+  # Expected text on 7.x: "login failure for user admin from 10.0.0.5 via ssh"
+  ssh_fail_regex: "login failure for user .* via ssh"
+  # VERIFY ON CHR: does `:timestamp` exist? If true the step script records its own runtime.
+  has_timestamp: false
+  ssh_port: 22
+  winbox_port: 8291
+  psd: "21,3s,3,1"                      # WeightThreshold,DelayThreshold,LowPortWeight,HighPortWeight
+  suspect_timeout: "2m"                 # how long a source stays in an snn-src-* list
+  flood_src_limit: "200,400,src-address/10s"  # dst-limit; sources above this land in snn-src-flood
+  script_policy: "read,write,test"   # VERIFY ON CHR: enough for the snn-boot /import too?
+  bench_steps: 100                      # snnBench repetitions
+  memory_log_lines: 5000                # snn-mem logging action (replay output lives here)
+  syslog:
+    remote: 192.168.88.10               # the logging PC (syslog server, runs snn_logger.py)
+    data_port: 5514                     # topic `system` (SSH login failures) -> snn_logger.py
+    alert_port: 5515                    # snn-alert lines -> alert_listener.py
+    alerts_enabled: true
+  blocking:
+    enabled: false                      # phase 3, default off
+    timeout: "10m"
+    whitelist: [192.168.88.10]          # management IPs, never blocked
+
+logger:                     # snn_logger.py (repo root) has its own CLI flags; these are
+  api_port: 8728            # what router_tools.py uses to read the router log over the API
+  user: snn-logger          # read-only API user (created by hand, see README)
+
+labels:
+  classes: [normal, scan, bruteforce, flood]
+  margin_steps: 2           # steps around each attack window marked `ignore`
+  attack_log_timezone: Europe/Warsaw   # used when attack-log times have no UTC offset
+
+data:
+  root: data                # real data: data/raw, data/attacks, data/test
+  placeholder_root: data/placeholder
+  val_fraction: 0.25        # sessions held out for validation (split BY SESSION before augmenting)
+
+placeholder:
+  seed: 7
+  train_sessions: 8
+  test_sessions: 3
+  session_steps: 1800       # 1 h at 2 s
+  attacks_per_session: [2, 4]
+  attack_steps: [15, 90]
+
+augment:
+  seed: 11
+  n_samples: 400
+  sample_steps: 240
+  attack_fraction: 0.7      # fraction of samples that receive an overlaid attack
+  intensity: [0.25, 4.0]    # log-uniform scale of attack excess
+  stretch: [0.5, 2.0]       # time stretch of attack window
+  block_len: 20             # block bootstrap block length for normal traffic
+  noise: 1                  # +-noise integer jitter on counts
+
+model:
+  name: snn_ids_o1
+  hidden: 12                # keep <= 16
+  outputs: [attack]         # later: [scan, bruteforce, flood]
+  hidden_k: 2               # leak shift; beta = 1 - 2**-k
+  hidden_theta: 64
+  output_k: 1
+  output_theta: 96
+  weight_max: 127
+  bias_max: 255
+
+train:
+  seed: 3
+  window: 30                # BPTT window (steps with loss)
+  burn_in: 10               # extra leading steps to warm the membrane, no loss
+  batch: 64
+  epochs: 60
+  batches_per_epoch: 30
+  lr: 0.3                   # weights live in integer units, so lr is in "integer steps"
+  target_rate: 0.8          # wanted output spike rate on attack steps
+  pos_weight: auto          # class weight for attack steps; auto = from label frequency
+  surrogate_slope: 5
+  select_fa_penalty: 0.1    # model selection: val detection rate - penalty * false alarms/hour
+
+decision:
+  m: 3                      # alert when >= m output spikes ...
+  n: 5                      # ... in the last n steps
+  cooldown_steps: 15        # no repeat alert for this many steps
+
+baseline:
+  window_steps: 15          # rolling window (30 s at 2 s)
+  normal_quantile: 1.0      # threshold = this quantile of normal rolling sums, + 1
+  features: [syn_new, ssh_new, winbox_new, icmp, udp, invalid, psd, ssh_fail]
+
+evaluate:
+  detect_grace_steps: 5     # an alert up to this many steps after a window still counts
