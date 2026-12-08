@@ -60,6 +60,8 @@ WinBox/SSH i rozgłoszenia MNDP. Taki ruch musi występować w nagraniach. Konfi
 | `routeros/snn_replay.rsc` | router (lab 2) | dowód, że router liczy dokładnie to samo co `intsim` |
 | `routeros/uninstall.rsc` | router | usuwa wszystko o nazwie `snn-*` |
 | `src/snn_ids/alert_listener.py` | PC4 (lab 2) | wyświetla alerty i pokazuje powiadomienie |
+| `lab/normal_traffic.py` + `start_normal.ps1` / `start_normal.sh` | PC1, PC2, PC3 | normalny ruch (Windows, Linux, macOS), opis w [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md) |
+| `lab/router_lab_services.rsc` | router (raz) | serwer DNS/NTP dla LAN, potrzebny normalnemu ruchowi |
 
 Pliki `.rsc` w `routeros/` (oprócz `checks.rsc`) są **generowane** z `config.yaml` przez
 `make export`. Nie edytuj ich ręcznie: zmień `config.yaml` i wygeneruj je ponownie.
@@ -91,7 +93,9 @@ się spieszy.
    raz `make export`.
 4. **Próba generalna na CHR:** wykonaj kroki 5.1 i 5.3 na CHR zamiast na RB2011. Jedno
    błędne logowanie SSH powinno dać `ssh_fail = 1` w CSV.
-5. Przygotuj PC4: Python 3.11+, `pip install librouteros pyyaml` (torch nie jest potrzebny),
+5. Przygotuj normalny ruch: na routerze `lab/router_lab_services.rsc`, a na PC1–PC3 Python
+   i ustawienia w `lab/start_normal.*` (szczegóły: [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md), p. 3).
+6. Przygotuj PC4: Python 3.11+, `pip install librouteros pyyaml` (torch nie jest potrzebny),
    skopiuj na niego repozytorium. Zapora PC4 musi przepuszczać przychodzący ruch **UDP 5514
    i 5515** (Linux: `sudo ufw allow 5514:5515/udp`, Windows: reguła przychodząca dla
    Pythona).
@@ -149,6 +153,16 @@ Przebieg sesji:
 | … | kolejne ataki z przerwami | `start bruteforce …` / `start flood …` … `stop` |
 | coś poszło nie tak | zawieszenie routera, odłączony kabel, restart loggera | `ignore <powód>` … `stop` |
 | koniec | | `quit`, potem Ctrl-C w loggerze |
+
+Normalny ruch generują skrypty z katalogu `lab/`, uruchomione na PC1–PC3 **3 minuty przed
+loggerem** i działające do końca sesji. Opis czynności, ścieżek i komend dla Windows oraz
+Linux/macOS jest w [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md). Skrótowo:
+
+```
+PC1:  lab/start_normal.sh fileserver   |  powershell -ExecutionPolicy Bypass -File lab\start_normal.ps1 -Role fileserver
+PC2:  lab/start_normal.sh user         |  powershell -ExecutionPolicy Bypass -File lab\start_normal.ps1 -Role user
+PC3:  lab/start_normal.sh kali
+```
 
 Ruch normalny, który powinien być widoczny (to jest ruch **do routera**):
 - wszystkie PC: ping bramy, zapytania DNS i NTP (jeśli router pełni te role), odnowienie

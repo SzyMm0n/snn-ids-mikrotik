@@ -10,5 +10,6 @@
 /system logging action remove [find where name~"^snn"]
 /ip firewall filter remove [find where comment~"^snn-"]
 /ip firewall address-list remove [find where list~"^snn-"]
+/ip dns static remove [find where comment~"^snn-"]
 /system script environment remove [find where name~"^snn"]
 :log info "snn-ids uninstalled"
