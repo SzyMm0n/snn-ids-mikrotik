@@ -9,7 +9,7 @@ drive every design choice, and how we will know it works.
   professor, running **RouterOS 7.10**. We have his explicit permission to scan, brute-force and
   flood **the router itself**. Nothing in this repo may target any other host.
 - Goal: an intrusion detection system built on a **spiking neural network (SNN)** that **runs
-  inference on the router itself**. Training happens off the router (laptop / Proxmox server).
+  inference on the router itself**. Training happens off the router (laptop).
 - The router has **no internet access**; it runs only on an isolated lab network with ~4 PCs
   and the Kali VM. Nothing may depend on cloud services at runtime.
 - Order of ambition: (1) detect and alert → (2) name the attacking IP → (3) block it
@@ -24,8 +24,7 @@ drive every design choice, and how we will know it works.
    so the only way to run code on the router is **RouterOS script**.
 2. **RouterOS script has integer maths only** (64-bit signed). No floats, no exp, no
    sigmoid. Supported: `+ - * /` (integer division), bitwise `& | ^ ~`, shifts `<< >>`.
-   Verify the behaviour of `>>` on negative numbers on CHR before relying on it — the
-   design below avoids needing it.
+   The behaviour of `>>` on negative numbers is unverified — the design below avoids needing it.
 3. **Script is slow.** One inference step must finish well inside the sampling interval
    (target: < 300 ms per step at a 2 s interval on the RB2011). Keep the network tiny.
 4. **What the router can measure cheaply is what the model gets.** Inputs are counter deltas
@@ -39,9 +38,12 @@ drive every design choice, and how we will know it works.
 
 - Python 3.11+, PyTorch, **snnTorch**, numpy, pandas, scikit-learn (metrics only), PyYAML,
   `librouteros` (RouterOS API client), pytest.
-- A **CHR (Cloud Hosted Router) 7.10** VM on our Proxmox server is the development router.
-  Everything router-side is built and tested on CHR first; the real RB2011 is only available
-  in 2-hour lab sessions.
+- **There is no CHR or other test router.** The only router is the RB2011 (RouterOS 7.10),
+  available only in 2-hour lab sessions. Router-side scripts must be simple enough to work
+  the first time on the RB2011; anything uncertain is checked during a lab and recorded in
+  `config.yaml`.
+- The router configuration for data collection is minimal: counting rules, syslog to PC4,
+  a read-only API user and the API service enabled. Nothing else.
 - No real lab data exists yet. Build the whole pipeline on **placeholder synthetic data first**
   (section 6.3) so it runs end-to-end before the first lab session; then swap in real CSVs.
 
@@ -96,10 +98,11 @@ a unique comment `snn-<name>` so scripts can find them. They only count, never d
 | `conntrack` | current connection-tracking entry count (a level, not a delta) |
 | `ssh_fail` | failed SSH logins since last step (from the log, see below) |
 
-- Failed logins: enable logging for the `system,error,critical` / `account` topics as needed and
-  count new log lines matching the SSH login-failure message since the last step. Confirm the
-  exact message text and the conntrack total property name on CHR 7.10 and record them in
-  `config.yaml`.
+- Failed logins: remote syslog of topic `system` to PC4 (logging action `snndata`) and count
+  lines matching the SSH login-failure message. Verified on the RB2011 (recorded in
+  `config.yaml`): message `login failure for user <user> from <ip> via ssh`; conntrack count
+  = `total-entries` of `/ip/firewall/connection/tracking`; `/system logging action` names
+  may contain only letters and digits.
 - Counters are cumulative; every consumer works with **deltas** between steps. Handle counter
   resets (negative delta → treat as 0 and resync).
 
@@ -220,7 +223,8 @@ code must be readable and commented.
 
 The exported script supports a replay mode where inputs come from an embedded list of recorded
 steps instead of live counters, and outputs are written to the log. This is how we prove on
-CHR (and later the RB2011) that the router produces **exactly** the same spikes as `intsim`.
+the RB2011 (in a lab session, `router_tools replay-check` run from PC4) that the router
+produces **exactly** the same spikes as `intsim`.
 
 ### 7.3 Blocking (phase 3, optional, behind a config flag, default off)
 
@@ -232,9 +236,11 @@ blocking is enabled.
 
 ### 7.4 Install / uninstall
 
-`install.rsc` and `uninstall.rsc` must be idempotent and must not touch any rule, script or
-scheduler that is not prefixed `snn-`. Before touching a real router, the README tells the user
-to `/export file=` and `/system backup save`.
+`install.rsc` and `uninstall.rsc` must be idempotent and must not touch any rule, address
+list or scheduler that is not prefixed `snn-` (logging actions: `snndata`, `snnmem`,
+`snnalert`). Before touching the router, the README tells the user to
+`/system backup save name=before-snn`; at the end of a lab the router is restored with
+`/system backup load name=before-snn`.
 
 ## 8. Acceptance criteria
 
@@ -243,19 +249,18 @@ to `/export file=` and `/system backup save`.
 - [ ] `pytest` passes, including: feature scaling identical in torch / intsim / generated
       script logic; quantised torch model and `intsim` produce identical spike trains on the
       test set.
-- [ ] On CHR 7.10, replay mode output matches `intsim` exactly.
-- [ ] Measured step runtime on CHR is logged; a benchmark script exists to repeat it on the
-      RB2011 during a lab.
+- [ ] On the RB2011 (lab session), replay mode output matches `intsim` exactly.
+- [ ] Step runtime is measured on the RB2011 in a lab (`$snnBench` + `router_tools bench`,
+      run from PC4).
 - [ ] Evaluation report compares the SNN against the baseline on held-out real data.
-- [ ] `uninstall.rsc` leaves the router as it was (verified on CHR by diffing `/export`).
 
 ## 9. Working style for this repo
 
 - Build in this order: data contract + logger → placeholder data → features → intsim →
-  model/QAT → export + replay on CHR → evaluation → alerts → blocking.
+  model/QAT → export + replay on the RB2011 → evaluation → alerts → blocking.
 - Keep every tunable number in `config.yaml`. No magic numbers in code.
 - Prefer small, tested modules over clever code. The router script must stay simple enough for
   a student to read and explain.
-- When a RouterOS command or property name is uncertain, write a small check script for CHR
+- When a RouterOS command or property name is uncertain, check it on the RB2011 during a lab
   and note the verified answer in `config.yaml` comments rather than guessing.
 - Ask before adding dependencies beyond those in section 3.

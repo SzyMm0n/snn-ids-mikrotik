@@ -13,7 +13,8 @@ from __future__ import annotations
 import argparse
 import math
 
-import numpy as np
+# numpy / torch are imported inside the functions that need them, so that intsim (and
+# router_tools on the logging PC) run with only pyyaml + librouteros installed.
 
 
 def feature_order(cfg: dict) -> list[str]:
@@ -41,6 +42,7 @@ def scale_int(raw: list[int], shifts: list[int], caps: list[int]) -> list[int]:
 
 def scale_np(raw: np.ndarray, shifts: list[int], caps: list[int]) -> np.ndarray:
     """Vectorised version for training. raw: (..., F) non-negative integers."""
+    import numpy as np
     raw = np.asarray(raw, dtype=np.int64)
     if (raw < 0).any():
         raise ValueError("raw deltas must be non-negative")
@@ -55,6 +57,7 @@ def scale_torch(raw, shifts: list[int], caps: list[int]):
 
 def suggest_shift(normal_values: np.ndarray, target_max: int = 15, quantile: float = 0.99) -> int:
     """Smallest shift so that the `quantile` of normal traffic lands in 0..target_max."""
+    import numpy as np
     q = float(np.quantile(normal_values, quantile)) if len(normal_values) else 0.0
     if q <= target_max:
         return 0
@@ -62,6 +65,7 @@ def suggest_shift(normal_values: np.ndarray, target_max: int = 15, quantile: flo
 
 
 def main() -> None:
+    import numpy as np
     from .config import data_dirs, load_config
     from .labels import load_labeled_sessions
 

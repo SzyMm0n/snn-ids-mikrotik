@@ -3,15 +3,17 @@
     python -m snn_ids.export_routeros models/snn_ids_o1.int.json [--replay data/test/x.csv --steps 300]
 
 Writes (all GENERATED, never edit by hand; edit config.yaml / this file and regenerate):
-  routeros/counters.rsc    snn-* passthrough counter rules + suspect-source rules
+  routeros/counters.rsc    snn-* passthrough counter rules + data syslog (lab data collection)
   routeros/snn_step.rsc    state globals and functions snnRead / snnCore / snnAct / snnStep /
                            snnReset / snnBench (one model step = $snnStep)
-  routeros/install.rsc     imports the two above, logging, whitelist, schedulers
-  routeros/uninstall.rsc   removes everything named snn-* (and the snn* globals)
+  routeros/install.rsc     imports the two above, suspect-source rules, logging, whitelist,
+                           schedulers (deployment)
+  routeros/uninstall.rsc   removes what counters.rsc / install.rsc added (and the snn* globals)
   routeros/snn_replay.rsc  (with --replay) embedded recorded steps + $snnReplay
 
 RouterOS variable names cannot contain '-', so globals are named snnXxx (camelCase);
-every rule, list, script, scheduler and logging item is named / commented snn-*.
+every rule, list and scheduler is named / commented snn-*. Logging action names may only
+contain letters and digits, so they are snndata / snnmem / snnalert.
 
 The body of snnCore uses only a tiny subset of RouterOS script (:local, :set, :if/else,
 integer + - * >> << & |, comparisons) so tests/test_export.py can translate it to Python
@@ -60,6 +62,11 @@ def _feature_kind(cfg: dict, f: str) -> str:
 
 # ---------------------------------------------------------------- counters.rsc
 
+# /system logging action names: RouterOS 7.10 accepts ONLY letters and digits
+# (verified on the RB2011), so these are not snn-* like everything else.
+LOG_DATA, LOG_MEM, LOG_ALERT = "snndata", "snnmem", "snnalert"
+
+
 def _top_rule(match: str, comment: str) -> str:
     """Add an input rule at the very top of the input chain (place-before the first
     static input rule, or plain add when the chain is empty)."""
@@ -70,40 +77,66 @@ def _top_rule(match: str, comment: str) -> str:
 
 
 def gen_counters(cfg: dict) -> str:
+    """Lab data collection: counting rules + syslog of topic `system` to PC4. Nothing else."""
     r = cfg["routeros"]
     m = counter_matchers(cfg)
     order = [f for f in feature_order(cfg) if _feature_kind(cfg, f) == "counter"]
+    sl = r["syslog"]
+    L = [GEN.rstrip(),
+         "# Lab data collection, the minimum: counting rules at the top of the input chain",
+         f"# (passthrough: they only count, never drop) and syslog of topic `system` (SSH login",
+         f"# failures) to PC4, UDP {sl['data_port']}. Re-importing replaces them (idempotent).",
+         "#",
+         "# After the import set PC4's address (it comes from DHCP):",
+         f'#   /system logging action set [find name="{LOG_DATA}"] remote=<IP_PC4>',
+         "{",
+         '  /ip firewall filter remove [find where comment~"^snn-"]',
+         "  # place-before needs an existing rule: a temporary one if the input chain is empty",
+         "  :if ([:len [/ip firewall filter find where chain=input dynamic=no]] = 0) do={",
+         '    /ip firewall filter add chain=input action=passthrough comment="snn-tmp"',
+         "  }",
+         "  :local first [:pick [/ip firewall filter find where chain=input dynamic=no] 0]",
+         "  # counting rules, in this order, above every existing input rule"]
+    for f in order:
+        L.append(f'  /ip firewall filter add chain=input {m[f]} action=passthrough '
+                 f'comment="snn-{f}" place-before=$first')
+    L += ['  /ip firewall filter remove [find where comment="snn-tmp"]',
+          "  # remote syslog of topic `system` for snn_logger.py",
+          f'  /system logging remove [find where action="{LOG_DATA}"]',
+          f'  /system logging action remove [find where name="{LOG_DATA}"]',
+          f"  /system logging action add name={LOG_DATA} target=remote "
+          f"remote={sl['remote']} remote-port={sl['data_port']}",
+          f"  /system logging add topics=system action={LOG_DATA}",
+          '  :log info "snn: counting rules and data syslog installed"',
+          "}", ""]
+    return "\n".join(L)
+
+
+def gen_source_rules(cfg: dict) -> str:
+    """Phase 2 (naming the attacker): rules that put suspect sources into snn-src-* address
+    lists. Only part of install.rsc (deployment), not of the lab data collection."""
+    r = cfg["routeros"]
+    m = counter_matchers(cfg)
     to = r["suspect_timeout"]
-    rules = [(f"{m[f]} action=passthrough", f"snn-{f}") for f in order]
-    rules += [
+    rules = [
         (f"protocol=tcp psd={r['psd']} action=add-src-to-address-list "
          f"address-list=snn-src-scan address-list-timeout={to}", "snn-src-scan"),
         (f"{m['ssh_new']} action=add-src-to-address-list "
          f"address-list=snn-src-ssh address-list-timeout={to}", "snn-src-ssh"),
         ("action=jump jump-target=snn-flood", "snn-src-flood-jump"),
     ]
-    out = [GEN, "# Counting rules at the top of the input chain. They only count / tag sources,\n"
-           "# they never drop. Idempotent: removes every snn-* filter rule first.\n",
-           '/ip firewall filter remove [find where comment~"^snn-"]\n']
-    out.append("# rules are added in reverse so the final order matches the list below:\n")
-    out += [f"#   {c}\n" for _, c in rules]
-    for match, comment in reversed(rules):
-        out.append(f"\n# {comment}\n")
-        out.append(_top_rule(match, comment))
-    out.append("\n# chain snn-flood: sources above the dst-limit rate are tagged as flood suspects\n")
-    out.append(f'/ip firewall filter add chain=snn-flood dst-limit={r["flood_src_limit"]} '
-               f'action=return comment="snn-src-flood-limit"\n')
-    out.append(f'/ip firewall filter add chain=snn-flood action=add-src-to-address-list '
-               f'address-list=snn-src-flood address-list-timeout={to} comment="snn-src-flood"\n')
-    sl = r["syslog"]
-    out.append("\n# remote syslog of topic `system` (SSH login failures) for snn_logger.py\n")
-    out.append('/system logging remove [find where action="snn-syslog-data"]\n')
-    out.append('/system logging action remove [find where name="snn-syslog-data"]\n')
-    out.append(f"/system logging action add name=snn-syslog-data target=remote "
-               f"remote={sl['remote']} remote-port={sl['data_port']}\n")
-    out.append("/system logging add topics=system action=snn-syslog-data\n")
-    out.append(':log info "snn: counter rules and data syslog installed"\n')
-    return "".join(out)
+    L = ["# suspect sources (phase 2): tag only, never drop; placed above the counting rules",
+         "{",
+         '  :local first [:pick [/ip firewall filter find where comment="snn-syn_new"] 0]']
+    L += [f'  /ip firewall filter add chain=input {match} comment="{c}" place-before=$first'
+          for match, c in rules]
+    L += ["  # chain snn-flood: sources above the dst-limit rate are tagged as flood suspects",
+          f'  /ip firewall filter add chain=snn-flood dst-limit={r["flood_src_limit"]} '
+          f'action=return comment="snn-src-flood-limit"',
+          f'  /ip firewall filter add chain=snn-flood action=add-src-to-address-list '
+          f'address-list=snn-src-flood address-list-timeout={to} comment="snn-src-flood"',
+          "}"]
+    return "\n".join(L)
 
 
 # ---------------------------------------------------------------- snn_step.rsc
@@ -413,27 +446,30 @@ def gen_install(cfg: dict) -> str:
     r = cfg["routeros"]
     interval = cfg["sampling"]["interval_s"]
     pol = r["script_policy"]
+    sl = r["syslog"]
     L = [GEN.rstrip(),
-         "# Upload counters.rsc, snn_step.rsc and install.rsc to Files, then:",
+         "# Deployment (lab 2). Upload counters.rsc, snn_step.rsc and install.rsc to Files, then:",
          "#   /import file-name=install.rsc",
-         "# BEFORE touching a real router:  /export file=before-snn   and",
-         "#   /system backup save name=before-snn",
-         "# Idempotent: re-running replaces everything named snn-*.",
+         "# and set PC4's address (from DHCP) in both remote logging actions:",
+         f'#   /system logging action set [find where name="{LOG_DATA}" or name="{LOG_ALERT}"] remote=<IP_PC4>',
+         "# Before: /system backup save name=before-snn. Idempotent: re-running replaces snn items.",
          "",
          "/import file-name=counters.rsc",
          "/import file-name=snn_step.rsc",
          "",
-         "# logging: a large memory buffer for snn output, alerts to the laptop via syslog",
-         "# (only snn-mem and snn-syslog-alert; snn-syslog-data belongs to counters.rsc)",
-         '/system logging remove [find where action="snn-mem" or action="snn-syslog-alert"]',
-         '/system logging action remove [find where name="snn-mem" or name="snn-syslog-alert"]',
-         f"/system logging action add name=snn-mem target=memory memory-lines={r['memory_log_lines']}",
-         "/system logging add topics=script action=snn-mem"]
-    if r["syslog"]["alerts_enabled"]:
-        L += [f"/system logging action add name=snn-syslog-alert target=remote "
-              f"remote={r['syslog']['remote']} remote-port={r['syslog']['alert_port']}",
+         gen_source_rules(cfg),
+         "",
+         f"# logging: a memory buffer for snn output ({LOG_MEM}), alerts to PC4 ({LOG_ALERT})",
+         f"# ({LOG_DATA} belongs to counters.rsc)",
+         f'/system logging remove [find where action="{LOG_MEM}" or action="{LOG_ALERT}"]',
+         f'/system logging action remove [find where name="{LOG_MEM}" or name="{LOG_ALERT}"]',
+         f"/system logging action add name={LOG_MEM} target=memory memory-lines={r['memory_log_lines']}",
+         f"/system logging add topics=script action={LOG_MEM}"]
+    if sl["alerts_enabled"]:
+        L += [f"/system logging action add name={LOG_ALERT} target=remote "
+              f"remote={sl['remote']} remote-port={sl['alert_port']}",
               "# topics script AND warning = the snn-alert lines",
-              "/system logging add topics=script,warning action=snn-syslog-alert"]
+              f"/system logging add topics=script,warning action={LOG_ALERT}"]
     L += ["", "# whitelist (management IPs): never blocked",
           '/ip firewall address-list remove [find where list="snn-whitelist"]']
     L += [f'/ip firewall address-list add list=snn-whitelist address={ip} comment="snn-whitelist"'
@@ -452,20 +488,19 @@ def gen_install(cfg: dict) -> str:
 
 
 def gen_uninstall() -> str:
+    acts = (LOG_DATA, LOG_MEM, LOG_ALERT)
     return "\n".join([
         GEN.rstrip(),
-        "# Removes everything this project added (only items named snn-* / globals snn*).",
-        "# Not removed (added by hand, remove by hand if wanted): the snn-logger API user,",
-        '#   /user remove [find name="snn-logger"] ; /user group remove [find name="snn-read"]',
-        "#   and the /ip service api setting.",
-        "# Verify on CHR: /export before install and after uninstall must be identical.",
+        "# Removes only what counters.rsc and install.rsc added. In the lab the router is",
+        "# restored from the backup instead:  /system backup load name=before-snn",
+        "# Not removed (added by hand): the snn-logger API user, the snn-read group and the",
+        '# API service setting:  /user remove [find name="snn-logger"] ;',
+        '#   /user group remove [find name="snn-read"] ; /ip service set api disabled=yes',
         '/system scheduler remove [find where name~"^snn-"]',
-        '/system script remove [find where name~"^snn-"]',
-        '/system logging remove [find where action~"^snn"]',
-        '/system logging action remove [find where name~"^snn"]',
+        "/system logging remove [find where " + " or ".join(f'action="{a}"' for a in acts) + "]",
+        "/system logging action remove [find where " + " or ".join(f'name="{a}"' for a in acts) + "]",
         '/ip firewall filter remove [find where comment~"^snn-"]',
         '/ip firewall address-list remove [find where list~"^snn-"]',
-        '/ip dns static remove [find where comment~"^snn-"]',
         '/system script environment remove [find where name~"^snn"]',
         ':log info "snn-ids uninstalled"', ""])
 

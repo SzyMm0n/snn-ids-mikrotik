@@ -46,7 +46,7 @@ def read_raw_csv(path: Path, cfg: dict) -> pd.DataFrame:
     empty = [c for c in expected if df[c].isna().any()]
     if empty:
         raise ValueError(f"{path}: empty values in {empty} (snn_logger.py could not read them; "
-                         "for conntrack check routeros.conntrack_property on the CHR)")
+                         "for conntrack check routeros.conntrack_property in config.yaml)")
     if len(df) > 2:
         step = float(np.median(np.diff(df["ts_unix_ms"].to_numpy()))) / 1000
         want = float(cfg["sampling"]["interval_s"])
@@ -128,6 +128,18 @@ def load_session(cfg: dict, raw_csv: Path, attacks_dir: Path) -> Session:
 def load_labeled_sessions(cfg: dict, raw_dir: Path, attacks_dir: Path | None = None) -> list[Session]:
     attacks_dir = attacks_dir or raw_dir.parent / "attacks"
     return [load_session(cfg, p, attacks_dir) for p in sorted(raw_dir.glob("*.csv"))]
+
+
+def is_synthetic(name: str, cfg: dict) -> bool:
+    """Session made by tools/make_synthetic.py (file names start with syn_)."""
+    return Path(name).name.startswith(cfg["data"]["synthetic_prefix"])
+
+
+def assert_no_synthetic(names: list[str], cfg: dict, where: str) -> None:
+    """Synthetic sessions are for training only: never in data/test or in an evaluation."""
+    bad = [n for n in names if is_synthetic(n, cfg)]
+    if bad:
+        raise AssertionError(f"synthetic sessions in {where} (training only!): {bad}")
 
 
 def attack_events(labels: np.ndarray) -> list[tuple[int, int, str]]:

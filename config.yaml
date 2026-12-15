@@ -1,6 +1,6 @@
 # SNN-IDS — single source of truth for every tunable number.
-# Items marked "VERIFY ON CHR" are best guesses for RouterOS 7.10; run routeros/checks.rsc
-# on the CHR and record the verified answer here (and remove the VERIFY note).
+# There is no CHR: the only router is the RB2011 (RouterOS 7.10), available in lab sessions.
+# "VERIFIED ON RB2011" = checked on the real router. "UNVERIFIED" = best guess, check in a lab.
 
 sampling:
   interval_s: 2              # model time step = one sampling interval (logger also supports 1)
@@ -25,35 +25,42 @@ features:
 
 routeros:
   version: "7.10"
-  # VERIFY ON CHR: property of `/ip firewall connection tracking` holding the entry count.
+  # VERIFIED ON RB2011: `total-entries` of /ip/firewall/connection/tracking is the entry count.
   conntrack_path: [ip, firewall, connection, tracking]
   conntrack_property: total-entries
-  # VERIFY ON CHR: regex (POSIX, used with RouterOS `~`) for SSH login-failure log lines.
-  # Expected text on 7.x: "login failure for user admin from 10.0.0.5 via ssh"
-  ssh_fail_regex: "login failure for user .* via ssh"
-  # VERIFY ON CHR: does `:timestamp` exist? If true the step script records its own runtime.
+  # VERIFIED ON RB2011: the log text is "login failure for user <user> from <ip> via ssh".
+  # Regex (POSIX for RouterOS `~`, also used by snn_logger.py with Python `re`).
+  ssh_fail_regex: "login failure for user .* from .* via ssh"
+  # VERIFIED ON RB2011: /system logging action names may contain ONLY letters and digits
+  # (no '-', no '_'): snndata, snnmem, snnalert.
+  # UNVERIFIED: does `:timestamp` exist? If true the step script records its own runtime.
   has_timestamp: false
   ssh_port: 22
   winbox_port: 8291
   psd: "21,3s,3,1"                      # WeightThreshold,DelayThreshold,LowPortWeight,HighPortWeight
   suspect_timeout: "2m"                 # how long a source stays in an snn-src-* list
   flood_src_limit: "200,400,src-address/10s"  # dst-limit; sources above this land in snn-src-flood
-  script_policy: "read,write,test"   # VERIFY ON CHR: enough for the snn-boot /import too?
+  script_policy: "read,write,test"   # UNVERIFIED: enough for the snn-boot /import too?
   bench_steps: 100                      # snnBench repetitions
-  memory_log_lines: 5000                # snn-mem logging action (replay output lives here)
+  memory_log_lines: 5000                # snnmem logging action (replay output lives here)
   syslog:
-    remote: 192.168.88.10               # the logging PC (syslog server, runs snn_logger.py)
+    # PC4 (the logging PC) gets its address from DHCP (trial session: 192.168.88.250). This is
+    # only the default written into the .rsc files; in the lab set the real one after import:
+    #   /system logging action set [find name="snndata"] remote=<IP_PC4>
+    remote: 192.168.88.250
     data_port: 5514                     # topic `system` (SSH login failures) -> snn_logger.py
     alert_port: 5515                    # snn-alert lines -> alert_listener.py
     alerts_enabled: true
   blocking:
     enabled: false                      # phase 3, default off
     timeout: "10m"
-    whitelist: [192.168.88.10]          # management IPs, never blocked
+    whitelist: [192.168.88.250]         # management IPs (PC4), never blocked
 
-logger:                     # snn_logger.py (repo root) has its own CLI flags; these are
-  api_port: 8728            # what router_tools.py uses to read the router log over the API
+logger:                     # snn_logger.py and router_tools.py read these (CLI flags override)
+  api_port: 8728            # RouterOS API (/ip service api), NOT the syslog port
   user: snn-logger          # read-only API user (created by hand, see README)
+  # syslog port: routeros.syslog.data_port; step: sampling.interval_s;
+  # conntrack: routeros.conntrack_path / conntrack_property; ssh_fail: routeros.ssh_fail_regex
 
 labels:
   classes: [normal, scan, bruteforce, flood]
@@ -63,6 +70,9 @@ labels:
 data:
   root: data                # real data: data/raw, data/attacks, data/test
   placeholder_root: data/placeholder
+  synthetic_root: data/synthetic   # tools/make_synthetic.py output (syn_*); TRAINING ONLY,
+                                   # used by `train --include-synthetic`, never in data/test
+  synthetic_prefix: syn_
   val_fraction: 0.25        # sessions held out for validation (split BY SESSION before augmenting)
 
 placeholder:
@@ -81,7 +91,15 @@ augment:
   intensity: [0.25, 4.0]    # log-uniform scale of attack excess
   stretch: [0.5, 2.0]       # time stretch of attack window
   block_len: 20             # block bootstrap block length for normal traffic
-  noise: 1                  # +-noise integer jitter on counts
+  noise: 1                  # +-noise integer jitter on counts ...
+  noise_features: [udp, conntrack]   # ... only on these (rarely 0). Noise on sparse features
+                            # (psd, ssh_fail, winbox_new, ...) would create fake attacks.
+
+synthetic:                  # tools/make_synthetic.py
+  # UNVERIFIED: a step needs >= this many SYNs before the psd rule (routeros.psd) counts.
+  # Assumed from psd=21,3s,3,1 (~7 low ports in 3 s). After the lab, read it from the
+  # nmap -T2 (slow scan) recording: the smallest syn_new per step at which psd > 0.
+  psd_min_syn: 5
 
 model:
   name: snn_ids_o1

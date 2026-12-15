@@ -1,110 +1,117 @@
-# SNN-IDS: technical overview of the pipeline
+# Jak działa projekt
 
-> The step-by-step lab procedure (architecture, who does what) is in `README.md`.
+Instrukcja laboratorium i instalacji jest w [`README.md`](README.md). Tutaj jest opis
+całości: co się dzieje z danymi, dlaczego tak, i które polecenie robi który krok.
 
-A spiking-neural-network intrusion detector that runs **on the router itself**, written in
-RouterOS script (integer maths only). Training happens on a laptop. Read `CLAUDE.md` for the
-full brief. This repo is purely defensive: it contains no attack code.
+## 1. Pomysł w jednym akapicie
+
+Router sam liczy pakiety, które do niego przychodzą (np. nowe połączenia SSH, ICMP, UDP,
+skanowanie portów). Co 2 sekundy bierzemy **o ile każdy licznik urósł**. Te kilka liczb
+trafia do bardzo małej sieci neuronowej impulsowej (SNN): 9 wejść, 12 neuronów ukrytych,
+1 wyjście „atak”. Sieć pamięta trochę przeszłości (napięcie neuronów), więc widzi, czy coś
+trwa dłużej. Gdy neuron wyjściowy „strzela” często (3 razy w ostatnich 5 krokach), router
+zapisuje alert, a PC4 go wyświetla.
+
+## 2. Droga danych
 
 ```
-router counters ─► snn_logger.py ─► data/raw/*_counters.csv ───┐
-attack_log.py ────────────────────► data/attacks/*_attacks.csv ┼─► labels ─► augment ─► train (QAT)
-                                                               │                          │
-                                    data/test/*_counters.csv ──┴─► evaluate               │
-                                                                                          ▼
-                      router ◄─ routeros/*.rsc ◄─ export_routeros.py ◄─ models/<name>.int.json
+ LABORATORIUM                         KOMPUTER DO TRENINGU                    ROUTER
+ router ─► snn_logger.py ─► data/raw/*.csv ─┐
+ attack_log.py ───────────► data/attacks/ ──┼─► etykiety ─► trening ─► model.int.json
+                            data/test/*.csv ┴─► ocena (raport)               │
+                                                                             ▼
+                                         export_routeros.py ─► routeros/*.rsc ─► router
 ```
 
-## Setup
+1. **Nagranie** (`snn_logger.py`): jeden wiersz CSV co 2 s, 9 kolumn (opis w `CLAUDE.md`, §5).
+2. **Etykiety** (`labels.py`): protokół ataków (`start`/`stop` z `attack_log.py`) zamienia
+   się na etykietę każdego kroku: `normal`, `scan`, `bruteforce`, `flood` albo `ignore`.
+   Kilka kroków wokół każdego ataku dostaje `ignore`, bo czasy wpisywane ręcznie są
+   niedokładne.
+3. **Więcej danych do nauki** (`augment.py`): ataki z nagrań są „przyklejane” na inne
+   kawałki normalnego ruchu, szybciej, wolniej, słabiej, mocniej. Tylko na zbiorze
+   treningowym.
+4. **Trening** (`train.py`): uczymy zwykłą sieć w PyTorch, ale od początku tak, żeby jej
+   wagi były liczbami całkowitymi.
+5. **Ocena** (`evaluate.py`): na `data/test`, czyli nagraniach, których model nigdy nie
+   widział. Porównanie z prostą regułą progową (`baseline.py`).
+6. **Eksport** (`export_routeros.py`): wagi zamieniają się w skrypt RouterOS.
 
-```sh
-make venv            # Python 3.12 venv in .venv (uv), installs the package + pytest + matplotlib
-make demo            # whole pipeline on PLACEHOLDER data, then pytest
-```
+## 3. Trzy zasady, których pilnujemy
 
-`make demo` generates fake sessions under `data/placeholder/` and trains `models/snn_ids_o1.*`.
-It also writes `routeros/*.rsc` and `reports/snn_ids_o1.md`. **Every number it produces is
-fake.** The report says so in its first line.
+- **Liczy się model całkowitoliczbowy.** Router umie tylko liczby całkowite (bez ułamków,
+  bez `exp`). Model z PyTorcha to tylko narzędzie do nauki. Prawdziwy model to
+  `models/<nazwa>.int.json`, a jego wzorcowa wersja to `intsim.py` (czysty Python). Testy
+  sprawdzają, że PyTorch, `intsim` i wygenerowany skrypt routera dają **identyczne** wyniki.
+- **Zbiór testowy jest nietykalny.** `data/test` nigdy nie idzie do treningu ani do
+  augmentacji. Dane syntetyczne (`syn_*`) nigdy nie trafiają do `data/test`.
+- **Trening widzi to samo, co router.** Te same liczniki, ten sam krok 2 s, to samo
+  skalowanie wejść (`x = min(przyrost >> shift, cap)`, `features.py`). Wszystkie liczby do
+  strojenia są w `config.yaml`.
 
-## Collecting real data
+## 4. Polecenia
 
-Done in the lab with the two standalone scripts in the repo root (they only need
-`librouteros`, so the logging PC does not need torch). See `README.md` for the procedure.
-
-- `snn_logger.py` writes `data/raw/<session>_counters.csv` (or `--out-dir data/test`). It
-  reads the counters over the API and counts SSH failures from the router's syslog (UDP 5514).
-  `--interval` must equal `sampling.interval_s` (2 s).
-- `attack_log.py` writes `data/attacks/<session>_attacks.csv`. Types are `scan`,
-  `bruteforce`, `flood` and `ignore`; an `ignore` window is excluded from training and metrics.
-- `labels.py` pairs `<s>_counters.csv` with `<s>_attacks.csv`. It rejects a CSV with the
-  wrong row spacing or empty values.
-- Record **every attack variant in at least one training session**. On placeholder data the
-  SNN missed UDP floods because the only UDP-flood session landed in validation.
-  `augment.py` only rescales and re-times recorded attacks; it cannot invent a new kind.
-- Afterwards, `make real` runs train → export → evaluate on `data/test/`. To check the
-  scaling against normal traffic, run `python -m snn_ids.features fit`.
-
-## On the router (always on CHR 7.10 first)
-
-Before touching a real router: `/export file=before-snn` and `/system backup save name=before-snn`.
-
-1. **Verify assumptions.** Upload `routeros/checks.rsc` and run `/import file-name=checks.rsc`.
-   Record the answers in `config.yaml` where it says `VERIFY ON CHR`: the conntrack property,
-   the SSH failure log text, `:timestamp` and the script policy. Then re-run the export.
-2. **Install.** Upload `counters.rsc`, `snn_step.rsc` and `install.rsc`, then run
-   `/import file-name=install.rsc`. This adds the counter rules, the `snn-step` scheduler
-   (every 2 s), the `snn-boot` scheduler, the logging and the whitelist.
-3. **Replay check (bit-exact).** Upload `snn_replay.rsc` (made by `make export`, or
-   `export_routeros.py ... --replay data/test/<s>.csv`), then:
-   ```
-   /import file-name=snn_replay.rsc
-   :global snnReplay; $snnReplay
-   ```
-   and on the laptop:
-   ```sh
-   .venv/bin/python -m snn_ids.router_tools replay-check models/snn_ids_o1.int.json <same csv> --host <router>
-   ```
-   It prints `OK ... bit for bit`, or the first steps that differ.
-4. **Benchmark.** Run `:global snnBench; $snnBench`, then
-   `python -m snn_ids.router_tools bench --host <router>` (password from `$SNN_PASSWORD`). This prints ms/step for the model
-   and for the counter reads (target: under 300 ms in total on the RB2011). The same commands
-   work in a lab session on the real RB2011.
-5. **Alerts.** On the logging PC, run `python -m snn_ids.alert_listener`. The router sends its
-   `snn-alert` lines by syslog to `routeros.syslog.remote:alert_port` (5515).
-6. **Uninstall.** Run `/import file-name=uninstall.rsc`, then compare `/export` with
-   `before-snn.rsc`. They must be identical.
-
-Blocking (phase 3) is off by default. To enable it, set `routeros.blocking.enabled: true` and
-re-export. On an alert, suspect sources from the `snn-src-*` lists are added to `snn-blocked`
-with a timeout. `snn-whitelist` is always checked first.
-
-## Files
-
-| | |
+| Co | Polecenie |
 |---|---|
-| `config.yaml` | every tunable number |
-| `snn_logger.py`, `attack_log.py` | lab tools: data logger and attack-window log (repo root) |
-| `src/snn_ids/features.py` | `x = min(raw >> shift, cap)` |
-| `src/snn_ids/intsim.py` | **reference** integer model (pure Python ints) |
-| `src/snn_ids/model.py` | QAT model: integer-exact forward pass, snnTorch fast-sigmoid surrogate |
-| `src/snn_ids/train.py` | split by session → augment → BPTT → selects the epoch on intsim |
-| `src/snn_ids/export_routeros.py` | generates every `.rsc` except `checks.rsc` |
-| `src/snn_ids/router_tools.py` | replay check and benchmark parsing |
-| `src/snn_ids/baseline.py`, `evaluate.py`, `metrics.py` | comparison and report |
-| `tests/rsc_translate.py` | runs the generated `snnCore` script as Python in the tests |
+| środowisko (raz) | `make venv` |
+| sprawdzenie całości na danych udawanych | `make demo` |
+| testy | `make test` |
+| czy skalowanie pasuje do nagrań | `.venv/bin/python -m snn_ids.features fit` |
+| trening → skrypty → raport na prawdziwych danych | `make real` |
+| trening z danymi syntetycznymi | `.venv/bin/python -m snn_ids.train --include-synthetic` |
+| nowe dane syntetyczne | `python tools/make_synthetic.py --real-raw data/raw --real-attacks data/attacks --out data/synthetic` |
+| zgodność routera z `intsim` (lab 2, z PC4) | `PYTHONPATH=src python -m snn_ids.router_tools replay-check …` |
+| czas kroku na routerze (lab 2, z PC4) | `PYTHONPATH=src python -m snn_ids.router_tools bench --host 192.168.88.1` |
+| alerty na PC4 (lab 2) | `PYTHONPATH=src python -m snn_ids.alert_listener` |
 
-## Status of the acceptance criteria (CLAUDE.md §8)
+`make demo` używa **udawanych** danych (`data/placeholder/`). Jego wyniki niczego nie
+dowodzą; raport mówi o tym w pierwszej linii.
 
-- [x] `make demo` runs end to end on placeholder data.
-- [x] `pytest`: feature scaling is identical in int, numpy and torch, and in the generated
-      script, which the tests translate and execute. The quantised torch model and `intsim`
-      give identical spikes, including the trained model on the test set. The generated
-      `snnCore` matches `intsim` on membranes, spikes and alerts.
-- [ ] Replay on CHR matches `intsim`: needs the CHR (`router_tools replay-check`).
-- [ ] Step runtime on CHR: `$snnBench` and `router_tools bench` exist but have not been run yet.
-- [ ] Report on real held-out data: needs lab data.
-- [ ] `uninstall.rsc` diff on CHR: not verified yet.
+## 5. Co jest na routerze
 
-The RouterOS scripts are generated from documented 7.x syntax but **have not yet run on a
-router**. Expect to fix small syntax details on the CHR. The items most likely to need
-changes are the `VERIFY ON CHR` entries, the `place-before` placement and the replay data lines.
+| Skrypt | Kiedy | Co robi |
+|---|---|---|
+| `counters.rsc` | lab 1 i 2 | 7 reguł, które tylko liczą pakiety (`snn-*`), i wysyłanie logu `system` do PC4 (akcja `snndata`). Nic więcej |
+| `install.rsc` | lab 2 | wczytuje `counters.rsc` i `snn_step.rsc`, dodaje listy podejrzanych adresów (`snn-src-*`), logi `snnmem` / `snnalert`, harmonogram co 2 s |
+| `snn_step.rsc` | lab 2 | sieć neuronowa: czytanie liczników, obliczenie kroku, decyzja, alert |
+| `snn_replay.rsc` | lab 2 | odtworzenie nagranego fragmentu, żeby porównać router z `intsim` |
+| `uninstall.rsc` | awaryjnie | usuwa tylko to, co dodały nasze skrypty (zwykle zamiast tego przywracamy kopię) |
+
+Wszystkie `.rsc` (oprócz `checks.rsc`) są **generowane** przez `make export` / `make real`.
+Nie poprawiaj ich ręcznie: zmień `config.yaml` albo `export_routeros.py`.
+
+Nazwy akcji logowania mają tylko litery i cyfry (`snndata`, `snnmem`, `snnalert`), bo
+RouterOS 7.10 nie przyjmuje tam myślników. To i inne sprawdzone fakty są opisane w
+`config.yaml` (`VERIFIED ON RB2011`). Rzeczy niesprawdzone są oznaczone `UNVERIFIED`.
+
+Ostatni etap (blokowanie atakującego) jest domyślnie wyłączony:
+`routeros.blocking.enabled` w `config.yaml`.
+
+## 6. Gdzie co jest
+
+| Plik | Rola |
+|---|---|
+| `config.yaml` | wszystkie liczby do strojenia i sprawdzone fakty o routerze |
+| `snn_logger.py`, `attack_log.py` | narzędzia na PC4 (nagranie, protokół ataków) |
+| `lab/normal_traffic.py` | ruch normalny na PC1–PC3 |
+| `src/snn_ids/labels.py`, `augment.py` | etykiety i dodatkowe dane treningowe |
+| `src/snn_ids/features.py` | skalowanie wejść |
+| `src/snn_ids/model.py`, `train.py` | model i trening |
+| `src/snn_ids/intsim.py` | **wzorcowy** model na liczbach całkowitych |
+| `src/snn_ids/export_routeros.py` | generator skryptów `.rsc` |
+| `src/snn_ids/baseline.py`, `evaluate.py`, `metrics.py` | porównanie i raport |
+| `src/snn_ids/router_tools.py`, `alert_listener.py` | narzędzia na PC4 w lab 2 |
+| `tools/make_synthetic.py` | dane syntetyczne z prawdziwych nagrań (tylko do treningu) |
+| `tests/` | testy; `rsc_translate.py` uruchamia wygenerowany skrypt routera jako Python |
+
+## 7. Stan prac
+
+- [x] `make demo` działa od początku do końca, `pytest` przechodzi.
+- [x] Skalowanie wejść i wyniki sieci są identyczne w PyTorch, `intsim` i w skrypcie routera
+      (sprawdzone w testach, nie na routerze).
+- [ ] Router daje te same wyniki co `intsim` (`replay-check` na RB2011, lab 2).
+- [ ] Czas kroku zmierzony na RB2011 (`bench`, lab 2).
+- [ ] Raport na prawdziwej sesji testowej (potrzebne nagranie z `data/test`).
+
+Pierwsza próba `counters.rsc` na RB2011 nie udała się przez myślniki w nazwach akcji
+logowania (już poprawione). `snn_step.rsc` i `install.rsc` jeszcze nie działały na routerze.

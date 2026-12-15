@@ -1,8 +1,10 @@
 """Train the SNN with QAT and export the integer model.
 
-    python -m snn_ids.train [--placeholder]
+    python -m snn_ids.train [--placeholder] [--include-synthetic]
 
-1. load labelled sessions from data/raw (or the placeholder root),
+1. load labelled sessions from data/raw (or the placeholder root); with --include-synthetic
+   also the SYNTHETIC sessions from data/synthetic (tools/make_synthetic.py, default off;
+   syn_* files are skipped otherwise, also if someone copied them into data/raw),
 2. split train / validation BY SESSION, then augment the training sessions only,
 3. BPTT on random windows (burn_in + window steps; loss only on the last `window`),
 4. after every epoch, stream the validation sessions through intsim (the real, integer
@@ -24,7 +26,8 @@ from .augment import augment
 from .config import data_dirs, git_hash, load_config, repo_path
 from .features import feature_order, scale_np, shifts_caps
 from .intsim import IntSNN
-from .labels import ATTACK_TYPES, IGNORE, Session, load_labeled_sessions
+from .labels import (ATTACK_TYPES, IGNORE, Session, assert_no_synthetic, is_synthetic,
+                     load_labeled_sessions)
 from .metrics import Metrics
 from .model import SNN
 
@@ -71,14 +74,35 @@ def evaluate_int(model: dict, sessions: list[Session], cfg: dict) -> Metrics:
     return met
 
 
-def train(cfg: dict, placeholder: bool, verbose: bool = True) -> dict:
+def load_training_sessions(cfg: dict, placeholder: bool, include_synthetic: bool,
+                           verbose: bool = True) -> list[Session]:
+    sessions = load_labeled_sessions(cfg, data_dirs(cfg, placeholder)["raw"])
+    syn_in_raw = [s for s in sessions if is_synthetic(s.name, cfg)]
+    sessions = [s for s in sessions if not is_synthetic(s.name, cfg)]
+    if syn_in_raw and verbose:
+        print(f"skipping {len(syn_in_raw)} synthetic session(s) found in data/raw "
+              f"(use --include-synthetic, which reads {cfg['data']['synthetic_root']})")
+    if include_synthetic:
+        root = repo_path(cfg["data"]["synthetic_root"])
+        syn = load_labeled_sessions(cfg, root / "raw", root / "attacks")
+        if verbose:
+            print(f"including {len(syn)} SYNTHETIC session(s) from {root} "
+                  "(validation on them is optimistic)")
+        sessions += syn
+    test_dir = data_dirs(cfg, placeholder)["test"]
+    assert_no_synthetic([p.name for p in test_dir.glob("*.csv")], cfg, str(test_dir))
+    return sessions
+
+
+def train(cfg: dict, placeholder: bool, verbose: bool = True,
+          include_synthetic: bool = False) -> dict:
     t = cfg["train"]
     torch.manual_seed(t["seed"])
     rng = np.random.default_rng(t["seed"])
     shifts, caps = shifts_caps(cfg)
     outputs = cfg["model"]["outputs"]
 
-    sessions = load_labeled_sessions(cfg, data_dirs(cfg, placeholder)["raw"])
+    sessions = load_training_sessions(cfg, placeholder, include_synthetic, verbose)
     if not sessions:
         raise SystemExit("no training sessions found")
     tr, val = split_sessions(sessions, cfg["data"]["val_fraction"], t["seed"])
@@ -144,6 +168,7 @@ def train(cfg: dict, placeholder: bool, verbose: bool = True) -> dict:
     model["selected_epoch"] = epoch
     model["validation_data"] = [s.name for s in val]
     model["placeholder_data"] = placeholder
+    model["synthetic_data"] = include_synthetic
     name = cfg["model"]["name"]
     out = repo_path("models")
     out.mkdir(exist_ok=True)
@@ -158,9 +183,11 @@ def train(cfg: dict, placeholder: bool, verbose: bool = True) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--placeholder", action="store_true", help="train on placeholder data")
+    ap.add_argument("--include-synthetic", action="store_true",
+                    help="also train on data/synthetic (tools/make_synthetic.py); default off")
     ap.add_argument("--config")
     args = ap.parse_args()
-    train(load_config(args.config), args.placeholder)
+    train(load_config(args.config), args.placeholder, include_synthetic=args.include_synthetic)
 
 
 if __name__ == "__main__":

@@ -7,20 +7,22 @@
     # benchmark: parse the snn-bench lines written by $snnBench
     python -m snn_ids.router_tools bench --log log.txt      (or --host ...)
 
+Runs on PC4 in the lab with only `pip install librouteros pyyaml` (no pandas / torch):
+    PYTHONPATH=src python -m snn_ids.router_tools bench --host 192.168.88.1
+
 A log file can be produced on the router with  /log print file=snnlog  (download snnlog.txt)
 or by copying the terminal output of  /log print where message~"snn-"
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import getpass
 import json
 import os
 import re
 import sys
 from pathlib import Path
-
-import pandas as pd
 
 from .config import load_config
 from .intsim import IntSNN, StepResult
@@ -94,7 +96,8 @@ def main() -> None:
     lines = args.log.read_text().splitlines() if args.log else _router_lines(args.host, args.user, cfg)
     if args.cmd == "replay-check":
         model = json.loads(args.model.read_text())
-        rows = pd.read_csv(args.csv)[model["features"]].to_numpy().tolist()
+        with open(args.csv, newline="") as f:
+            rows = [[int(r[c]) for c in model["features"]] for r in csv.DictReader(f)]
         errs = replay_check(model, rows, lines)
         if errs:
             print(f"MISMATCH ({len(errs)} steps):", *errs[:20], sep="\n")

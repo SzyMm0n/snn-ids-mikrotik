@@ -4,9 +4,12 @@ runs on Windows, Linux and macOS (Python 3.8+). Launchers: lab/start_normal.ps1 
 and lab/start_normal.sh (Linux/macOS).
 
 The SNN only sees traffic sent TO the router (input chain), so most actions here talk to the
-router: DNS and NTP queries, ping of the gateway, opening the WebFig page, and optional SSH
-admin logins (also a rare rejected one, a "hard negative"). Downloads from the file server
-make the lab realistic but pass THROUGH the router and are not counted.
+router: DNS queries, ping of the gateway and opening the WebFig page. Downloads from the file
+server make the lab realistic but pass THROUGH the router and are not counted.
+
+It needs NO router configuration beyond the defaults: no SSH keys, no extra users, no extra
+services. A DNS query that gets no answer still counts as normal UDP traffic to the router.
+Admin logins (WinBox, a mistyped SSH password) are done by hand, see lab/NORMAL_TRAFFIC.md.
 
 Every action is a random (Poisson) process with a mean interval per profile, with idle
 breaks like a real user. Every action is logged to a CSV, so a false alarm can later be
@@ -18,7 +21,7 @@ matched against what the PCs were doing.
 
     # PC2 - ordinary user
     python3 lab/normal_traffic.py run --profile user --router 192.168.88.1 \
-        --fileserver http://192.168.88.20:8080 --ssh-key ~/.ssh/snn_admin
+        --fileserver http://192.168.88.20:8080
 
     # PC3 - Kali while still behaving as a normal user
     python3 lab/normal_traffic.py run --profile kali --router 192.168.88.1 \
@@ -51,16 +54,13 @@ from pathlib import Path
 # traffic must not look like an attack. Changing these changes what "normal" means
 # for the model, so keep them the same for every session.
 PROFILES: dict[str, dict[str, float]] = {
-    "user":       {"dns": 8, "ntp": 300, "ping": 60, "webfig": 600, "files": 30,
-                   "ssh_ok": 900, "ssh_reject": 1800},
-    "kali":       {"dns": 12, "ntp": 300, "ping": 90, "webfig": 0, "files": 60,
-                   "ssh_ok": 0, "ssh_reject": 0},
-    "fileserver": {"dns": 30, "ntp": 300, "ping": 120, "webfig": 0, "files": 0,
-                   "ssh_ok": 0, "ssh_reject": 0},
+    "user":       {"dns": 8, "ping": 60, "webfig": 600, "files": 30},
+    "kali":       {"dns": 12, "ping": 90, "webfig": 0, "files": 60},
+    "fileserver": {"dns": 30, "ping": 120, "webfig": 0, "files": 0},
 }
 ACTIVE_S = (120, 900)     # length of a busy stretch (uniform, seconds)
 IDLE_S = (30, 300)        # length of an idle break (uniform, seconds)
-IDLE_KEEP = ("ntp",)      # background actions that continue during idle breaks
+IDLE_KEEP = ()            # background actions that continue during idle breaks (none)
 
 DNS_NAMES = ["files.lab", "router.lab", "printer.lab", "intranet.lab", "time.lab",
              "updates.example.com", "www.example.org", "mail.example.net"]
@@ -73,11 +73,6 @@ def dns_query(name: str, txid: int) -> bytes:
     header = struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0)     # recursion desired
     qname = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
     return header + qname + struct.pack(">HH", 1, 1)               # type A, class IN
-
-
-def ntp_request() -> bytes:
-    """48-byte SNTP client request (LI=0, VN=3, Mode=3)."""
-    return b"\x1b" + 47 * b"\0"
 
 
 # ----------------------------------------------------------------- actions
@@ -99,9 +94,6 @@ class Actions:
     def dns(self) -> tuple[str, str]:
         name = self.rng.choice(DNS_NAMES)
         return name, self._udp(53, dns_query(name, self.rng.randrange(65536)))
-
-    def ntp(self) -> tuple[str, str]:
-        return "ntp", self._udp(123, ntp_request())
 
     def ping(self) -> tuple[str, str]:
         n = str(self.rng.randint(1, 4))
@@ -134,23 +126,6 @@ class Actions:
             size = len(r.read())
         return name, f"{size} B"
 
-    def _ssh(self, key: str) -> int:
-        cmd = ["ssh", "-i", os.path.expanduser(key), "-o", "BatchMode=yes",
-               "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new",
-               "-o", "IdentitiesOnly=yes", f"{self.a.ssh_user}@{self.a.router}",
-               "/system identity print"]
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=20).returncode
-
-    def ssh_ok(self) -> tuple[str, str]:
-        rc = self._ssh(self.a.ssh_key)
-        return self.a.ssh_user, "ok" if rc == 0 else f"rc={rc}"
-
-    def ssh_reject(self) -> tuple[str, str]:
-        """One login with a key the router does not know: like a mistyped password."""
-        rc = self._ssh(self.a.ssh_bad_key)
-        return self.a.ssh_user, "rejected" if rc != 0 else "UNEXPECTEDLY ACCEPTED"
-
 
 # ----------------------------------------------------------------- scheduler
 
@@ -163,10 +138,6 @@ def rates_for(args: argparse.Namespace) -> dict[str, float]:
         rates[k] = float(v)
     if not args.fileserver:
         rates["files"] = 0
-    if not args.ssh_key:
-        rates["ssh_ok"] = 0
-    if not args.ssh_bad_key:
-        rates["ssh_reject"] = 0
     return rates
 
 
@@ -251,9 +222,6 @@ def main() -> None:
     r.add_argument("--profile", choices=sorted(PROFILES), required=True)
     r.add_argument("--router", required=True, help="router IP (the gateway)")
     r.add_argument("--fileserver", help="e.g. http://192.168.88.20:8080 (omit = no downloads)")
-    r.add_argument("--ssh-user", default="snn-admin")
-    r.add_argument("--ssh-key", help="private key registered on the router (omit = no SSH)")
-    r.add_argument("--ssh-bad-key", help="private key NOT on the router (omit = no rejected logins)")
     r.add_argument("--rate", action="append", default=[], metavar="ACTION=SECONDS")
     r.add_argument("--duration", type=float, default=float("inf"), help="seconds (default: until Ctrl-C)")
     r.add_argument("--seed", type=int, help="fixed seed for a reproducible plan")

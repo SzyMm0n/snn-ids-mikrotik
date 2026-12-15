@@ -1,267 +1,181 @@
-# SNN-IDS na MikroTik RB2011: architektura laboratorium i procedura krok po kroku
+# SNN-IDS na MikroTik RB2011: przygotowanie i uruchomienie
 
-System wykrywania włamań oparty na impulsowej sieci neuronowej (SNN), który działa **na
-samym routerze**, w skrypcie RouterOS. Ten plik opisuje, jak przeprowadzić laboratorium:
-architekturę, role osób i kolejne kroki. Szczegóły techniczne potoku (trening, eksport,
-testy) są w [`PIPELINE.md`](PIPELINE.md), a pełne założenia projektu w [`CLAUDE.md`](CLAUDE.md).
-Repozytorium jest wyłącznie defensywne: nie zawiera kodu ataków.
+Wykrywacz ataków, który działa **na samym routerze**. Router co 2 sekundy liczy pakiety,
+a mała sieć neuronowa (SNN, liczona tylko na liczbach całkowitych) decyduje, czy to atak.
+Jak to wszystko działa w środku: [`PIPELINE.md`](PIPELINE.md).
 
-## 1. Architektura laboratorium
+Mamy tylko jeden router: **RB2011 z RouterOS 7.10**, dostępny na 2-godzinnych zajęciach.
+Nie ma routera testowego, więc wszystko, co da się zrobić bez routera, robimy w domu.
 
-Adresy IP są przykładowe. Prawdziwe wpisz w `config.yaml` (`routeros.syslog.remote`,
-`routeros.blocking.whitelist`) i wygeneruj skrypty ponownie (`make export`).
+## 1. Jak wygląda sieć w laboratorium
 
 ```
-                    ┌──────────────────────────────────────────────────┐
-                    │ MikroTik RB2011, RouterOS 7.10   192.168.88.1    │
-                    │  • reguły snn-* na górze łańcucha input          │
-                    │    (tylko liczą pakiety, nic nie blokują)        │
-                    │  • [lab 2] snn_step: SNN co 2 s, alerty          │
-                    └────┬────────────┬─────────────┬─────────────┬────┘
-                         │            │             │             │
-          ┌──────────────┴───┐ ┌──────┴────────┐ ┌──┴──────────┐ ┌┴─────────────────────────┐
-          │ PC1              │ │ PC2           │ │ PC3 Kali    │ │ PC4 stanowisko logujące  │
-          │ serwer plików    │ │ zwykły        │ │ najpierw    │ │ 192.168.88.10            │
-          │ 192.168.88.20    │ │ użytkownik    │ │ „normalny”, │ │ • serwer syslog          │
-          │                  │ │ 192.168.88.30 │ │ potem atak  │ │ • snn_logger.py          │
-          └──────────────────┘ └───────────────┘ │ .40         │ │ • attack_log.py          │
-                                                 └─────────────┘ │ • alert_listener (lab 2) │
-                                                                 └──────────────────────────┘
+                 ┌─────────────────────────────────────────────┐
+                 │ MikroTik RB2011 (RouterOS 7.10) 192.168.88.1│
+                 │ reguły snn-* tylko LICZĄ pakiety do routera │
+                 └──┬────────────┬─────────────┬────────────┬──┘
+                ether2–ether5 (WinBox zawsze przez IP, nie przez MAC)
+         ┌──────────┴──┐ ┌───────┴─────┐ ┌─────┴──────┐ ┌───┴──────────────────┐
+         │ PC1         │ │ PC2         │ │ PC3 Kali   │ │ PC4 (adres z DHCP)   │
+         │ serwer      │ │ zwykły      │ │ atakujący  │ │ snn_logger.py        │
+         │ plików      │ │ użytkownik  │ │            │ │ attack_log.py        │
+         └─────────────┘ └─────────────┘ └────────────┘ └──────────────────────┘
 ```
 
-Przepływy, które mają znaczenie:
+- **PC4** zbiera dane: co 2 s pyta router o liczniki (API, TCP 8728) i odbiera od niego
+  log o nieudanych logowaniach SSH (syslog, UDP 5514).
+- **PC1–PC3** robią „normalny ruch” (DNS, ping, strona routera, pobieranie plików).
+- **Kali** atakuje **tylko router**.
 
-| Skąd → dokąd | Co | Do czego |
-|---|---|---|
-| PC4 → router, TCP 8728 (API) | `snn_logger.py` co 2 s czyta liczniki `snn-*` i liczbę połączeń w conntrack | wiersz CSV z danymi |
-| router → PC4, UDP 5514 (syslog) | temat `system`, w tym linie „login failure … via ssh” | kolumna `ssh_fail` |
-| router → PC4, UDP 5515 (syslog) | linie `snn-alert …` (dopiero po wdrożeniu SNN) | `alert_listener` |
-| PC3 (Kali) → **adres routera** | skanowanie, zgadywanie haseł SSH, flood | to ma wykryć SNN |
+Model widzi tylko ruch **do routera**. Ruch między komputerami go omija.
 
-Jeśli PC4 już teraz odbiera syslog z MikroTika (np. rsyslog na porcie 514), zostaw to bez
-zmian. Nasze skrypty dodają osobne akcje logowania na portach 5514 i 5515.
+## 2. Przygotowanie w domu
 
-**Model widzi tylko ruch kierowany do samego routera** (łańcuch `input`). Ruch PC2 ↔ PC1
-(pobieranie plików z serwera) przechodzi przez router, ale do liczników nie trafia. „Ruch
-normalny” z punktu widzenia modelu to więc to, co komputery wysyłają do routera: DHCP, DNS
-(jeśli router jest serwerem DNS), NTP, ping bramy, logowanie administratora przez
-WinBox/SSH i rozgłoszenia MNDP. Taki ruch musi występować w nagraniach. Konfiguracja sieci
-(DNS, DHCP itd.) musi być taka sama podczas zbierania danych i podczas wdrożenia.
+### 2.1 Komputer do treningu (raz)
 
-## 2. Pliki, których używa się w laboratorium
+Potrzebny Python 3.11+ i [`uv`](https://docs.astral.sh/uv/).
 
-| Plik | Gdzie działa | Rola |
-|---|---|---|
-| `routeros/checks.rsc` | CHR (przed laboratorium) | sprawdza nazwy właściwości i tekst komunikatów w RouterOS 7.10 |
-| `routeros/counters.rsc` | router | reguły liczące `snn-*` na górze `input` oraz syslog tematu `system` → PC4:5514 |
-| `snn_logger.py` | PC4 | API + syslog → `data/raw/<sesja>_counters.csv` (wiersz co 2 s) |
-| `attack_log.py` | PC4 | okna ataków wpisywane na żywo → `data/attacks/<sesja>_attacks.csv` |
-| `routeros/install.rsc`, `snn_step.rsc` | router (lab 2) | wgrywa SNN, harmonogram co 2 s, alerty → PC4:5515 |
-| `routeros/snn_replay.rsc` | router (lab 2) | dowód, że router liczy dokładnie to samo co `intsim` |
-| `routeros/uninstall.rsc` | router | usuwa wszystko o nazwie `snn-*` |
-| `src/snn_ids/alert_listener.py` | PC4 (lab 2) | wyświetla alerty i pokazuje powiadomienie |
-| `lab/normal_traffic.py` + `start_normal.ps1` / `start_normal.sh` | PC1, PC2, PC3 | normalny ruch (Windows, Linux, macOS), opis w [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md) |
-| `lab/router_lab_services.rsc` | router (raz) | serwer DNS/NTP dla LAN, potrzebny normalnemu ruchowi |
-
-Pliki `.rsc` w `routeros/` (oprócz `checks.rsc`) są **generowane** z `config.yaml` przez
-`make export`. Nie edytuj ich ręcznie: zmień `config.yaml` i wygeneruj je ponownie.
-
-## 3. Role (12 osób, jedna sesja)
-
-| Rola | Stanowisko | Zadanie |
-|---|---|---|
-| administrator routera | WinBox/terminal | kopia zapasowa, import skryptów, kontrola reguł |
-| operator loggera | PC4 | uruchamia i pilnuje `snn_logger.py` (ostrzeżenia, ponowne połączenia) |
-| protokolant | PC4 | prowadzi `attack_log.py`: `start` / `stop` dokładnie wtedy, gdy atak się zaczyna i kończy |
-| atakujący | PC3 (Kali) | najpierw zachowuje się jak zwykły użytkownik, potem wykonuje ataki według planu i głośno mówi „start” i „stop” |
-| użytkownicy | PC1, PC2 | generują normalny ruch (patrz punkt 5.2) |
-| obserwator | dowolne | notuje anomalie (zawieszenie, odłączony kabel) → okno `ignore` |
-
-`snn_logger.py` i `attack_log.py` **muszą działać na tym samym komputerze (PC4)**. Oba
-zapisują czas z jego zegara, więc etykiety pasują do danych nawet wtedy, gdy zegar routera
-się spieszy.
-
-## 4. Przed laboratorium (w domu, na CHR)
-
-1. Środowisko na komputerze do treningu: `make venv`, a potem `make demo` (sprawdza cały
-   potok na danych zastępczych i generuje `routeros/*.rsc`).
-2. W `config.yaml` wpisz adres PC4 (`routeros.syslog.remote`, `routeros.blocking.whitelist`)
-   i uruchom `make export`.
-3. Na CHR wgraj `routeros/checks.rsc` i wykonaj `/import file-name=checks.rsc`. Wyniki wpisz
-   w `config.yaml` tam, gdzie jest `VERIFY ON CHR` (nazwa właściwości conntrack, tekst
-   komunikatu o nieudanym logowaniu SSH, `:timestamp`, uprawnienia skryptu). Potem jeszcze
-   raz `make export`.
-4. **Próba generalna na CHR:** wykonaj kroki 5.1 i 5.3 na CHR zamiast na RB2011. Jedno
-   błędne logowanie SSH powinno dać `ssh_fail = 1` w CSV.
-5. Przygotuj normalny ruch: na routerze `lab/router_lab_services.rsc`, a na PC1–PC3 Python
-   i ustawienia w `lab/start_normal.*` (szczegóły: [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md), p. 3).
-6. Przygotuj PC4: Python 3.11+, `pip install librouteros pyyaml` (torch nie jest potrzebny),
-   skopiuj na niego repozytorium. Zapora PC4 musi przepuszczać przychodzący ruch **UDP 5514
-   i 5515** (Linux: `sudo ufw allow 5514:5515/udp`, Windows: reguła przychodząca dla
-   Pythona).
-
-## 5. Laboratorium 1: zbieranie danych
-
-### 5.1 Przygotowanie routera (ok. 15 min)
-
-W terminalu routera (WinBox → New Terminal):
-
-```
-# 1. kopia zapasowa – pobierz oba pliki na PC4 (Files → Download)
-/export file=before-snn
-/system backup save name=before-snn
-
-# 2. użytkownik tylko do odczytu dla loggera (ręcznie, żeby hasło nie trafiło do pliku)
-/user group add name=snn-read policy=read,api
-/user add name=snn-logger group=snn-read password=<hasło>
-/ip service set api disabled=no address=192.168.88.10/32
+```sh
+make venv      # tworzy .venv i instaluje wszystko
+make demo      # cały potok na danych udawanych + testy; musi skończyć się "demo done"
 ```
 
-3. Wgraj `routeros/counters.rsc` na router (WinBox → Files → przeciągnij plik albo
-   `scp routeros/counters.rsc admin@192.168.88.1:`) i wykonaj:
+`make demo` nic nie mówi o prawdziwym wykrywaniu. Sprawdza tylko, że wszystko działa.
+
+### 2.2 PC4, laptop loggera
+
+```sh
+pip install librouteros pyyaml     # nic więcej nie trzeba (bez torcha)
+git pull                           # aktualne repozytorium
+```
+
+Zapora PC4 musi wpuszczać **UDP 5514** (dane) i **UDP 5515** (alerty, lab 2).
+Linux: `sudo ufw allow 5514:5515/udp`. Windows: reguła przychodząca dla Pythona.
+
+### 2.3 PC1–PC3, ruch normalny
+
+Wystarczy sam Python. Router nie wymaga żadnej konfiguracji. Na każdym komputerze w
+`lab/start_normal.sh` (Linux/macOS) albo `lab\start_normal.ps1` (Windows) sprawdź adres
+routera i serwera plików, a potem zrób próbę na sucho (nic nie wysyła):
+
+```sh
+lab/start_normal.sh user --dry-run
+powershell -ExecutionPolicy Bypass -File lab\start_normal.ps1 -Role user -DryRun
+```
+
+Więcej: [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md).
+
+## 3. Laboratorium
+
+**W domu, przed zajęciami (bez routera)**
+- [ ] PC4 (laptop loggera): Python, `pip install librouteros pyyaml`, aktualne repozytorium.
+- [ ] `pytest` przechodzi.
+- [ ] Role przydzielone: operator routera, operator loggera, protokolant (`attack_log.py`),
+      atakujący (Kali), użytkownicy ruchu normalnego.
+- [ ] Plan ataków wydrukowany (punkt „Nagranie” niżej).
+
+**Laboratorium, 0–15 min: przygotowanie**
+1. Kable: komputery do ether2–ether5. W WinBox → Log nie może być powtarzających się
+   `link up/down`; jeśli są, wymień kabel albo port.
+2. WinBox łączymy **przez IP 192.168.88.1**, nie przez MAC (MAC daje stały szum UDP).
+3. Kopia zapasowa: `/system backup save name=before-snn`.
+4. Na PC4 sprawdź swój adres (`ipconfig` / `ip a`).
+5. W terminalu routera:
+   ```
+   /user group add name=snn-read policy=read,api
+   /user add name=snn-logger group=snn-read password=<hasło>
+   /ip service set api disabled=no
+   ```
+6. Wgraj `counters.rsc` (WinBox → Files), potem:
    ```
    /import file-name=counters.rsc
-   /ip firewall filter print stats where comment~"snn-"
-   /system logging print
+   /system logging action set [find name="snndata"] remote=<IP_PC4>
    ```
-   Reguły `snn-*` powinny być na samej górze łańcucha `input`, a w logowaniu powinna być
-   akcja `snn-syslog-data` (temat `system`).
+7. PC4: zapora przepuszcza UDP 5514. Start loggera:
+   `python snn_logger.py --host 192.168.88.1 --session <data>_s1`
+8. Test: jedno błędne logowanie `ssh test@192.168.88.1` → w CSV `ssh_fail = 1`.
 
-### 5.2 Sesja nagraniowa (45–60 min, jedna sesja = jeden plik)
+**15–75 min: nagranie treningowe** („Nagranie”)
+- Ruch normalny na pozostałych komputerach od początku do końca.
+- Każdy atak: protokolant `start …` w `attack_log.py`, atak, `stop`, potem 2–3 min przerwy.
+- Atakujemy **tylko router** i **nieistniejącego użytkownika** (np. `test`), nigdy `admin`.
+- Kolejność: nmap szybki, nmap `-T2` (wolny), hydra 1, 4 i 16 wątków, krótkie floody
+  ICMP, UDP i SYN (najwyżej 20–30 s każdy, niskie tempo; przerwać, gdy router zwalnia).
 
-Na PC4, w dwóch terminalach, z **tą samą nazwą sesji**:
+**75–100 min: sesja testowa**
+- Nowa nazwa sesji, logger z `--out-dir data/test`, ruch normalny i 3–4 ataki w innym
+  tempie niż wcześniej.
+
+**100–120 min: zakończenie**
+- Stop loggera, skopiuj pliki z `data/` na dysk zespołu.
+- Przywrócenie routera: `/system backup load name=before-snn` (router się zrestartuje).
+
+Ściąga do `attack_log.py` (uruchamiany na PC4 z tą samą nazwą sesji co logger):
+`python attack_log.py --session <data>_s1`, potem `start scan nmap szybki` … `stop`,
+`ignore <powód>` przy kłopotach (np. zawieszony router), na końcu `quit`.
+
+## 4. Po laboratorium: trening i wynik
+
+Pliki z dysku zespołu wrzuć na komputer do treningu: nagrania do `data/raw/` i
+`data/test/`, protokoły ataków do `data/attacks/`. **Danych nie dodajemy do gita**
+(repozytorium jest publiczne).
 
 ```sh
-# terminal 1 – logger (wiersz co 2 s; co 10 wierszy wypisuje podgląd)
-export SNN_PASSWORD='<hasło snn-logger>'
-python snn_logger.py --host 192.168.88.1 --session 2026-12-15_s1
-
-# terminal 2 – protokół ataków
-python attack_log.py --session 2026-12-15_s1
+.venv/bin/python -m snn_ids.features fit   # czy skalowanie wejść pasuje do nagrań
+make real                                  # trening → skrypty dla routera → raport
 ```
 
-Nie zmieniaj `--interval`: domyślne 2 s to krok modelu i interwał harmonogramu na routerze.
-Dane nagrane z innym krokiem `labels.py` odrzuci.
+Wynik: `reports/snn_ids_o1.md` (SNN kontra zwykły próg) i nowe `routeros/*.rsc`.
 
-Przebieg sesji:
-
-| Czas | Co się dzieje | `attack_log.py` |
-|---|---|---|
-| 0–15 min | **tylko ruch normalny**, także Kali (patrz niżej) | nic |
-| potem | atak 1 według planu | `start scan wolny, 100 portów` … `stop` |
-| ≥ 3 min | przerwa, ruch normalny | nic |
-| … | kolejne ataki z przerwami | `start bruteforce …` / `start flood …` … `stop` |
-| coś poszło nie tak | zawieszenie routera, odłączony kabel, restart loggera | `ignore <powód>` … `stop` |
-| koniec | | `quit`, potem Ctrl-C w loggerze |
-
-Normalny ruch generują skrypty z katalogu `lab/`, uruchomione na PC1–PC3 **3 minuty przed
-loggerem** i działające do końca sesji. Opis czynności, ścieżek i komend dla Windows oraz
-Linux/macOS jest w [`lab/NORMAL_TRAFFIC.md`](lab/NORMAL_TRAFFIC.md). Skrótowo:
-
-```
-PC1:  lab/start_normal.sh fileserver   |  powershell -ExecutionPolicy Bypass -File lab\start_normal.ps1 -Role fileserver
-PC2:  lab/start_normal.sh user         |  powershell -ExecutionPolicy Bypass -File lab\start_normal.ps1 -Role user
-PC3:  lab/start_normal.sh kali
-```
-
-Ruch normalny, który powinien być widoczny (to jest ruch **do routera**):
-- wszystkie PC: ping bramy, zapytania DNS i NTP (jeśli router pełni te role), odnowienie
-  DHCP;
-- PC2: od czasu do czasu logowanie administratora przez WinBox lub SSH, **czasem z błędnym
-  hasłem**. Takie „trudne przypadki” uczą model, że pojedyncza pomyłka to jeszcze nie atak;
-- PC1/PC2: zwykła praca z serwerem plików (routera nie widać w licznikach, ale tak wygląda
-  realne laboratorium);
-- Kali przez pierwsze minuty robi to samo co PC2.
-
-Plan ataków (wszystkie wyłącznie na adres routera, za zgodą prowadzącego). Każdy wariant
-musi pojawić się w **co najmniej jednej sesji treningowej**, bo model nie nauczy się rodzaju
-ataku, którego nigdy nie widział:
-
-| Typ (`attack_log`) | Warianty do nagrania | Uwagi |
-|---|---|---|
-| `scan` | wolny i szybki skan portów TCP; skan różnych zakresów | 1–3 min |
-| `bruteforce` | zgadywanie haseł SSH: mało i dużo równoległych prób | 1–3 min |
-| `flood` | ICMP, UDP i SYN, każdy osobno | krótko (30–60 s): RB2011 ma słaby CPU |
-
-Wskazówki:
-- protokolant wpisuje `start` w chwili, gdy atakujący mówi „start”, i `stop`, gdy narzędzie
-  się zakończy. Kilka sekund niedokładności nie szkodzi: wokół okien jest margines
-  `ignore` (`labels.margin_steps`);
-- jeśli logger wypisuje `running late` / `skipped` podczas floodu, router nie nadąża. Przy
-  dłuższym zawieszeniu oznacz ten czas jako `ignore`;
-- logger sam łączy się ponownie po zerwaniu połączenia, a lukę zapisuje w
-  `<sesja>_logger_events.log`.
-
-**Sesja testowa:** co najmniej jedna sesja (np. ostatnia w danym dniu, również ze
-wszystkimi typami ataków) idzie do zbioru testowego. Model nigdy jej nie zobaczy podczas
-treningu:
+**Dane syntetyczne** (sztucznie złożone z prawdziwych nagrań, opis w
+[`README_dane_syntetyczne.md`](README_dane_syntetyczne.md)) są domyślnie wyłączone:
 
 ```sh
-python snn_logger.py --host 192.168.88.1 --session 2026-12-15_s4 --out-dir data/test
-python attack_log.py --session 2026-12-15_s4        # protokół jak zwykle do data/attacks
+.venv/bin/python -m snn_ids.train --include-synthetic                  # trening z nimi
+python tools/make_synthetic.py --real-raw data/raw --real-attacks data/attacks \
+    --out data/synthetic                                                # nowe z nowych nagrań
 ```
 
-### 5.3 Po sesji
+Pliki `syn_*` nigdy nie mogą trafić do `data/test`; program to sprawdza.
 
-Pliki z PC4 trafiają do repozytorium na komputerze treningowym:
-- `data/raw/<sesja>_counters.csv` (lub `data/test/…`): dane;
-- `data/attacks/<sesja>_attacks.csv`: etykiety;
-- `<sesja>_syslog_raw.log` i `<sesja>_logger_events.log`: do diagnostyki, nie do treningu.
+Po nagraniu wolnego skanu (`nmap -T2`) odczytaj, od ilu `syn_new` na krok kolumna `psd`
+zaczyna rosnąć, i wpisz to w `config.yaml` (`synthetic.psd_min_syn`).
 
-Router może zostać z `counters.rsc` do następnego laboratorium albo można go posprzątać:
-`/import file-name=uninstall.rsc` (patrz 6.5).
+## 5. Laboratorium 2: SNN na routerze
 
-## 6. Po laboratorium 1: trening
+Przed zajęciami przenieś z komputera do treningu na PC4 (pendrive / dysk zespołu) pliki,
+których nie ma w gicie albo które `make real` zmienił:
+`models/snn_ids_o1.int.json`, `routeros/*.rsc` (razem z `snn_replay.rsc`) i
+`data/test/<sesja>_counters.csv`, ten sam, który był użyty przy `make real`.
 
-```sh
-.venv/bin/python -m snn_ids.features fit      # czy skalowanie wejść pasuje do ruchu normalnego
-make real                                     # trening → eksport → ewaluacja na data/test
-```
-
-Wynik trafia do `reports/snn_ids_o1.md` (SNN kontra prosty próg; wykrywalność dla każdego
-typu ataku, fałszywe alarmy na godzinę, mediana czasu wykrycia) oraz `routeros/*.rsc`
-z wagami prawdziwego modelu.
-
-## 7. Laboratorium 2: SNN na routerze
-
-1. Kopia zapasowa jak w 5.1. Wgraj `counters.rsc`, `snn_step.rsc`, `install.rsc` i
-   `snn_replay.rsc`, a potem `/import file-name=install.rsc`.
-2. **Test zgodności (replay):** router przelicza zapisany fragment sesji testowej. Wynik musi
-   być identyczny bit w bit z `intsim`:
+1. Kroki 1–5 z punktu 3 (kable, WinBox przez IP, kopia, adres PC4, użytkownik i API).
+2. Wgraj `counters.rsc`, `snn_step.rsc`, `install.rsc`, `snn_replay.rsc`, potem:
    ```
-   /import file-name=snn_replay.rsc
-   :global snnReplay; $snnReplay
+   /import file-name=install.rsc
+   /system logging action set [find where name="snndata" or name="snnalert"] remote=<IP_PC4>
    ```
-   Na komputerze z repozytorium:
+3. **Czy router liczy dokładnie to samo co komputer?** Na routerze
+   `/import file-name=snn_replay.rsc` i `:global snnReplay; $snnReplay`, potem na PC4:
    ```sh
-   .venv/bin/python -m snn_ids.router_tools replay-check models/snn_ids_o1.int.json data/test/<sesja>_counters.csv --host 192.168.88.1
+   PYTHONPATH=src python -m snn_ids.router_tools replay-check models/snn_ids_o1.int.json data/test/<sesja>_counters.csv --host 192.168.88.1
    ```
-   Plik CSV musi być ten sam, który był podany przy `make real` / `export_routeros --replay`.
-3. **Pomiar czasu:** `:global snnBench; $snnBench` na routerze, potem
-   `python -m snn_ids.router_tools bench --host 192.168.88.1` (cel: poniżej 300 ms na krok).
-4. **Detekcja na żywo:** na PC4
-   ```sh
-   PYTHONPATH=src python -m snn_ids.alert_listener       # UDP 5515
-   ```
-   Równolegle możesz nagrywać nową sesję testową loggerem (porty się nie gryzą). Atakujący
-   powtarza ataki. Oczekiwany wynik: linie `snn-alert type=attack …`, a po nich
-   `snn-alert-src list=… ip=192.168.88.40`, czyli adres atakującego (etap 2).
-   Blokowanie (etap 3) jest domyślnie wyłączone (`routeros.blocking.enabled`).
-5. **Sprzątanie:** `/import file-name=uninstall.rsc`, potem `/export file=after-snn`, a na
-   PC4 `diff before-snn.rsc after-snn.rsc`. Różnić się może tylko pierwsza linia z datą.
-   Użytkownika `snn-logger`, grupę `snn-read` i ustawienie usługi API usuwa się ręcznie
-   (komendy są w komentarzu `uninstall.rsc`).
+   Ma wypisać `OK … bit for bit`. Plik CSV musi być ten sam, co przy `make real`.
+4. **Ile trwa jeden krok?** Na routerze `:global snnBench; $snnBench`, potem na PC4
+   `PYTHONPATH=src python -m snn_ids.router_tools bench --host 192.168.88.1`
+   (cel: poniżej 300 ms).
+5. **Wykrywanie na żywo:** na PC4 `PYTHONPATH=src python -m snn_ids.alert_listener`.
+   Kali powtarza ataki, na PC4 powinny pojawić się linie `snn-alert …` z adresem Kali.
+6. Koniec: `/system backup load name=before-snn`.
 
-## 8. Gdy coś nie działa
+## 6. Gdy coś nie działa
 
-| Objaw | Przyczyna / co zrobić |
+| Objaw | Co zrobić |
 |---|---|
-| `missing snn rules on router` | nie zaimportowano `counters.rsc` (5.1) |
-| ostrzeżenie o conntrack, pusta kolumna | zła nazwa właściwości: `checks.rsc`, `config.yaml`, `make export` |
-| `ssh_fail` stale 0 | zapora PC4 (UDP 5514), zły adres w `config.yaml`, brak `snn-syslog-data` w `/system logging print`. W `<sesja>_syslog_raw.log` widać, co faktycznie dochodzi. Tekst komunikatu sprawdź przez `checks.rsc` |
-| `labels.py`: „rows are 1.00 s apart … --interval 2” | sesję nagrano z innym `--interval` |
-| `labels.py`: „empty values in …” | logger nie odczytał kolumny (zwykle `conntrack`) |
-| brak alertów w `alert_listener` | zapora PC4 (UDP 5515), `/system scheduler print` (czy jest `snn-step`), `/log print where message~"snn"` |
-| etykiety „przesunięte” względem danych | `attack_log.py` działał na innym komputerze niż logger |
-
-Przed każdą pracą na prawdziwym RB2011: `/export file=…` oraz `/system backup save`.
+| logger: `Connection refused` | `--api-port` to port API (8728), nie syslog; na routerze `/ip service print` (czy `api` włączone); czy `--host` to adres routera |
+| logger: `missing snn rules on router` | nie zaimportowano `counters.rsc` |
+| logger: `first reading failed … total-entries` | logger nie odczytał conntrack, więc nie wystartował; sprawdź grupę użytkownika (`read,api`) |
+| `ssh_fail` ciągle 0 | zapora PC4 (UDP 5514); adres w akcji `snndata` (`/system logging action print`); co naprawdę dochodzi, widać w `<sesja>_syslog_raw.log` |
+| w logu routera ciągle `link up/down` | kabel albo port |
+| `labels.py`: „rows are 1.00 s apart” | nagrano z innym `--interval`; zostaw domyślne 2 s |
+| etykiety nie pasują do danych | `attack_log.py` działał na innym komputerze niż logger |
+| brak alertów (lab 2) | zapora PC4 (UDP 5515), adres w akcji `snnalert`, `/system scheduler print` (czy jest `snn-step`) |

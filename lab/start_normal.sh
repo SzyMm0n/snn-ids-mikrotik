@@ -15,8 +15,6 @@ set -euo pipefail
 # ---- USTAWIENIA LABU (edytuj) -------------------------------------------------
 ROUTER="192.168.88.1"                  # brama = MikroTik
 FILESERVER="http://192.168.88.20:8080" # PC1 (lab/normal_traffic.py serve)
-SSH_KEY=""        # np. "$HOME/.ssh/snn_admin" (klucz dodany na routerze; puste = bez SSH)
-SSH_BAD_KEY=""    # np. "$HOME/.ssh/snn_bad"   (klucz NIE dodany; puste = bez odrzuconych logowan)
 # -------------------------------------------------------------------------------
 
 ROLE="${1:-}"
@@ -33,18 +31,12 @@ if [ -z "$PY" ]; then
   echo "Nie znaleziono python3 (Debian/Kali: sudo apt install python3; macOS: xcode-select --install)" >&2
   exit 1
 fi
-if { [ -n "$SSH_KEY" ] || [ -n "$SSH_BAD_KEY" ]; } && ! command -v ssh >/dev/null; then
-  echo "Brak klienta ssh (Debian/Kali: sudo apt install openssh-client)" >&2
-  exit 1
-fi
 
 mkdir -p "$HERE/logs"
 LOG="$HERE/logs/normal_${ROLE}_$(hostname -s)_$(date +%Y%m%d_%H%M%S).csv"
 
 ARGS=(run --profile "$ROLE" --router "$ROUTER" --log "$LOG" -v)
 if [ "$ROLE" != "fileserver" ]; then ARGS+=(--fileserver "$FILESERVER"); fi
-if [ -n "$SSH_KEY" ]; then ARGS+=(--ssh-key "$SSH_KEY"); fi
-if [ -n "$SSH_BAD_KEY" ]; then ARGS+=(--ssh-bad-key "$SSH_BAD_KEY"); fi
 if [ "$DRY" = "--dry-run" ]; then ARGS+=(--dry-run); fi
 
 if [ "$ROLE" = "fileserver" ] && [ "$DRY" != "--dry-run" ]; then

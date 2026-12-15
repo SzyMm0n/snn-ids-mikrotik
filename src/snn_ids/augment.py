@@ -6,7 +6,9 @@ top of any other normal stretch:
   * intensity scaled by a log-uniform factor in `intensity`,
   * time-stretched by a factor in `stretch`, placed at a random offset (time shift),
   * normal background = block bootstrap of normal rows (keeps short-term structure),
-  * +-`noise` integer jitter on every count.
+  * +-`noise` integer jitter, only on `noise_features` (udp, conntrack: rarely 0). Noise on
+    sparse features (psd, ssh_fail, winbox_new, ...) clipped at 0 would only push them up
+    and put fake scans / failed logins into normal traffic.
 Every sample records its provenance. Never call this on validation or test sessions.
 """
 from __future__ import annotations
@@ -57,6 +59,8 @@ def augment(sessions: list[Session], cfg: dict) -> list[Session]:
     rng = np.random.default_rng(a["seed"])
     order = feature_order(cfg)
     level_idx = [order.index(f) for f in cfg["features"]["level_features"]]
+    noisy = np.zeros(len(order), dtype=bool)
+    noisy[[order.index(f) for f in a["noise_features"]]] = True
     blocks = _normal_blocks(sessions, a["block_len"])
     segs = _attack_excess(sessions, level_idx)
     if not blocks:
@@ -82,7 +86,7 @@ def augment(sessions: list[Session], cfg: dict) -> list[Session]:
                 labels[j] = IGNORE
             prov["attack"] = {"from": seg["session"], "steps": seg["steps"], "type": seg["type"],
                               "scale": round(scale, 3), "stretch": round(stretch, 3), "offset": off}
-        X = np.rint(X) + rng.integers(-a["noise"], a["noise"] + 1, X.shape)
+        X = np.rint(X) + rng.integers(-a["noise"], a["noise"] + 1, X.shape) * noisy
         X = np.clip(X, 0, None).astype(np.int64)
         ts = np.arange(1, L + 1, dtype=np.int64) * int(cfg["sampling"]["interval_s"] * 1000)
         out.append(Session(f"aug{n:04d}", ts, X, labels, [prov]))

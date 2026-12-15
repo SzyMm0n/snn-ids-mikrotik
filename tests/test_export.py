@@ -5,7 +5,8 @@ import re
 import pandas as pd
 
 from rsc_translate import TranslatedCore
-from snn_ids.export_routeros import export, gen_counters, gen_step, state_globals
+from snn_ids.export_routeros import (export, gen_counters, gen_install, gen_step, gen_uninstall,
+                                     state_globals)
 from snn_ids.intsim import IntSNN, StepResult
 from snn_ids.router_tools import replay_check
 
@@ -74,3 +75,44 @@ def test_replay_check_roundtrip(sessions, net_and_model):
     assert replay_check(model, rows, lines) == []
     bad = lines[:50] + [lines[50].replace(" a=", " a=9")] + lines[51:]
     assert replay_check(model, rows, bad)
+
+
+def test_logging_action_names_letters_and_digits(cfg, net_and_model, tmp_path):
+    """RouterOS 7.10 (verified on the RB2011) rejects logging action names with '-'."""
+    _, model = net_and_model
+    csv = tmp_path / "s.csv"
+    pd.DataFrame([[0] * 10] * 5, columns=["ts_unix_ms", *model["features"]]).to_csv(csv, index=False)
+    names = []
+    for p in export(model, cfg, tmp_path, csv, 5):
+        t = p.read_text()
+        names += re.findall(r"/system logging action add name=(\S+)", t)
+        names += re.findall(r"/system logging add \S+ action=(\S+)", t)
+        names += re.findall(r'(?:action|name)="([^"]+)"', "\n".join(
+            ln for ln in t.splitlines() if "/system logging" in ln))
+    assert {"snndata", "snnmem", "snnalert"} <= set(names)
+    for n in names:
+        assert re.fullmatch(r"[A-Za-z0-9]+", n), n
+
+
+def test_counters_is_minimal(cfg):
+    """Lab data collection: counting rules in input + snndata + topics=system, nothing else."""
+    text = gen_counters(cfg)
+    code = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    adds = [ln for ln in code if " add " in ln]
+    fw = [ln for ln in adds if ln.startswith("/ip firewall filter add")]
+    assert all("chain=input" in ln and "action=passthrough" in ln for ln in fw)
+    assert all(ln.startswith(("/ip firewall filter add", "/system logging")) for ln in adds)
+    assert sum(ln.startswith("/system logging action add name=snndata") for ln in adds) == 1
+    assert sum(ln.startswith("/system logging add topics=system action=snndata") for ln in adds) == 1
+    for word in ("address-list", "jump", "/user", "/ip service", "/ip dns", "dhcp", "ntp", "ssh-keys"):
+        assert word not in "\n".join(code), word
+    assert text.count("{") == text.count("}")
+
+
+def test_uninstall_removes_only_what_we_add(cfg):
+    text = gen_uninstall()
+    removed = re.findall(r"^(/[a-z /-]+?) remove", text, re.M)
+    assert set(removed) == {"/system scheduler", "/system logging", "/system logging action",
+                            "/ip firewall filter", "/ip firewall address-list",
+                            "/system script environment"}
+    assert "/ip dns" not in text

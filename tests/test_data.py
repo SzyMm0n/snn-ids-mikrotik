@@ -84,3 +84,73 @@ def test_wrong_interval_is_rejected(cfg, tmp_path):
     pd.DataFrame([[1000 * i] + [0] * 9 for i in range(10)], columns=cols).to_csv(p, index=False)
     with pytest.raises(ValueError, match="--interval"):
         read_raw_csv(p, cfg)
+
+
+def test_augment_noise_keeps_sparse_features_zero(cfg, sessions):
+    """Noise only on augment.noise_features: sparse features stay 0 in normal samples."""
+    from snn_ids.features import feature_order
+    order = feature_order(cfg)
+    sparse = [order.index(f) for f in ("psd", "ssh_fail", "winbox_new")]
+    s = _session(cfg, sessions)
+    s.raw[:, sparse] = 0
+    c = dict(cfg)
+    c["augment"] = dict(cfg["augment"], n_samples=30, attack_fraction=0.0)
+    out = augment([s], c)
+    for a in out:
+        normal = a.raw[a.labels == "normal"]
+        assert len(normal) and (normal[:, sparse] == 0).all()
+    noisy = [order.index(f) for f in cfg["augment"]["noise_features"]]
+    assert any((a.raw[:, noisy] != 0).any() for a in out)
+
+
+def test_synthetic_sessions_never_in_test(cfg, tmp_path):
+    import pytest
+
+    from snn_ids.config import REPO, data_dirs
+    from snn_ids.labels import assert_no_synthetic, is_synthetic
+    assert is_synthetic("syn_003_counters.csv", cfg) and not is_synthetic("2026-12-15_s1", cfg)
+    with pytest.raises(AssertionError, match="training only"):
+        assert_no_synthetic(["a_counters.csv", "syn_001_counters.csv"], cfg, "data/test")
+    # the real test folder of this checkout holds no synthetic files
+    test_dir = data_dirs(cfg, placeholder=False)["test"]
+    assert_no_synthetic([p.name for p in test_dir.glob("*.csv")], cfg, str(test_dir))
+
+
+def test_logger_reads_config(cfg):
+    import sys
+
+    from snn_ids.config import REPO
+    sys.path.insert(0, str(REPO))
+    import snn_logger
+    a = snn_logger.parse_args(["--host", "192.168.88.1", "--session", "x"])
+    assert a.api_port == cfg["logger"]["api_port"]
+    assert a.syslog_port == cfg["routeros"]["syslog"]["data_port"]
+    assert a.interval == cfg["sampling"]["interval_s"]
+    assert a.conntrack_property == cfg["routeros"]["conntrack_property"]
+    assert a.ssh_fail_regex == cfg["routeros"]["ssh_fail_regex"]
+    import re
+    assert re.search(a.ssh_fail_regex, "login failure for user test from 192.168.88.40 via ssh")
+    import pytest
+    with pytest.raises(SystemExit):          # --port is gone: it was mistaken for the syslog port
+        snn_logger.parse_args(["--host", "h", "--session", "x", "--port", "5514"])
+
+
+def test_logger_stops_without_conntrack():
+    import sys
+
+    import pytest
+
+    from snn_ids.config import REPO
+    sys.path.insert(0, str(REPO))
+    import snn_logger
+
+    class Api:
+        def path(self, *p):
+            if p == ("ip", "firewall", "filter"):
+                return [{"comment": c, "packets": 1} for c in snn_logger.COUNTER_RULES]
+            return [{}]                       # tracking without total-entries
+    r = snn_logger.Router("h", "u", "p", 8728, ["ip", "firewall", "connection", "tracking"],
+                          "total-entries")
+    r.api = Api()
+    with pytest.raises(RuntimeError, match="total-entries"):
+        r.read()

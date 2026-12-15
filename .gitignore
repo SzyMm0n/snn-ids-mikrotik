@@ -15,3 +15,20 @@ routeros/snn_replay.rsc
 # lab tools: local logs and generated sample files
 lab/logs/
 lab/files/
+
+# public repo: lab recordings, logger diagnostics and secrets stay local
+data/raw/*
+!data/raw/.gitkeep
+data/test/*
+!data/test/.gitkeep
+*_syslog_raw.log
+*_logger_events.log
+.env
+*.secret
+*password*
+*passwd*
+data/attacks/*
+!data/attacks/.gitkeep
+data/synthetic/
+# delivery package and notes kept locally
+snn_dane_syntetyczne.zip

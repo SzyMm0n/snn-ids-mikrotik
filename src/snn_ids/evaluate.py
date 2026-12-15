@@ -18,7 +18,7 @@ import numpy as np
 from . import baseline
 from .config import data_dirs, load_config, repo_path
 from .intsim import IntSNN
-from .labels import ATTACK_TYPES, load_labeled_sessions
+from .labels import ATTACK_TYPES, assert_no_synthetic, load_labeled_sessions
 from .metrics import Metrics
 
 
@@ -63,6 +63,7 @@ def evaluate(model_path: Path, cfg: dict, placeholder: bool) -> Path:
     name = model["name"]
     rules = json.loads((model_path.parent / f"{name}.baseline.json").read_text())
     dirs = data_dirs(cfg, placeholder)
+    assert_no_synthetic([p.name for p in dirs["test"].glob("*.csv")], cfg, str(dirs["test"]))
     sessions = load_labeled_sessions(cfg, dirs["test"], dirs["attacks"])
     if not sessions:
         raise SystemExit(f"no test sessions in {dirs['test']}")
