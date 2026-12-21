@@ -20,12 +20,12 @@ RT="192.168.88.1"
 
 # flood (sekundy) – trzymaj ≤ 45
 FLOOD_ICMP=30
-FLOOD_UDP =30
-FLOOD_SYN =30
+FLOOD_UDP=30
+FLOOD_SYN=30
 
 # brute-force
 BF_USERS_FILE="./cred/users.txt"
-BF_PASS_FILE =./cred/pass.txt
+BF_PASS_FILE="./cred/pass.txt"
 BF_THREADS_LOW=2      # "mało równoległych prób"
 BF_THREADS_HIGH=16    # "dużo równoległych prób"
 
