@@ -7,7 +7,7 @@
     # benchmark: parse the snn-bench lines written by $snnBench
     python -m snn_ids.router_tools bench --log log.txt      (or --host ...)
 
-Runs on PC4 in the lab with only `pip install librouteros pyyaml` (no pandas / torch):
+Runs in the snn-logger container with only librouteros and pyyaml (no pandas / torch):
     PYTHONPATH=src python -m snn_ids.router_tools bench --host 192.168.88.1
 
 A log file can be produced on the router with  /log print file=snnlog  (download snnlog.txt)

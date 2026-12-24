@@ -1,6 +1,6 @@
 # SNN-IDS — single source of truth for every tunable number.
-# There is no CHR: the only router is the RB2011 (RouterOS 7.10), available in lab sessions.
-# "VERIFIED ON RB2011" = checked on the real router. "UNVERIFIED" = best guess, check in a lab.
+# There is no CHR: the only router is the RB2011 (RouterOS 7.10). On this branch it stands at home, in VLAN 88.
+# "VERIFIED ON RB2011" = checked on the real router. "UNVERIFIED" = best guess, check on the router.
 
 sampling:
   interval_s: 2              # model time step = one sampling interval (logger also supports 1)
@@ -44,9 +44,7 @@ routeros:
   bench_steps: 100                      # snnBench repetitions
   memory_log_lines: 5000                # snnmem logging action (replay output lives here)
   syslog:
-    # PC4 (the logging PC) gets its address from DHCP (trial session: 192.168.88.250). This is
-    # only the default written into the .rsc files; in the lab set the real one after import:
-    #   /system logging action set [find name="snndata"] remote=<IP_PC4>
+    # fixed address of the snn-logger container (containers/settings.conf, IP_LOGGER)
     remote: 192.168.88.250
     data_port: 5514                     # topic `system` (SSH login failures) -> snn_logger.py
     alert_port: 5515                    # snn-alert lines -> alert_listener.py
@@ -54,11 +52,11 @@ routeros:
   blocking:
     enabled: false                      # phase 3, default off
     timeout: "10m"
-    whitelist: [192.168.88.250]         # management IPs (PC4), never blocked
+    whitelist: [192.168.88.250, 192.168.88.5]   # snn-logger and Legion, never blocked
 
 logger:                     # snn_logger.py and router_tools.py read these (CLI flags override)
   api_port: 8728            # RouterOS API (/ip service api), NOT the syslog port
-  user: snn-logger          # read-only API user (created by hand, see README)
+  user: snn-logger          # read-only API user (created by routeros/home.rsc)
   # syslog port: routeros.syslog.data_port; step: sampling.interval_s;
   # conntrack: routeros.conntrack_path / conntrack_property; ssh_fail: routeros.ssh_fail_regex
 
@@ -99,7 +97,7 @@ augment:
 
 synthetic:                  # tools/make_synthetic.py
   # UNVERIFIED: a step needs >= this many SYNs before the psd rule (routeros.psd) counts.
-  # Assumed from psd=21,3s,3,1 (~7 low ports in 3 s). After the lab, read it from the
+  # Assumed from psd=21,3s,3,1 (~7 low ports in 3 s). Read it from the
   # nmap -T2 (slow scan) recording: the smallest syn_new per step at which psd > 0.
   psd_min_syn: 5
 

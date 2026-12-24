@@ -127,8 +127,27 @@ def load_session(cfg: dict, raw_csv: Path, attacks_dir: Path) -> Session:
 
 
 def load_labeled_sessions(cfg: dict, raw_dir: Path, attacks_dir: Path | None = None) -> list[Session]:
+    """All recordings of a directory. One without an attack log is skipped: at home that means
+    the log did not arrive, and its attacks would be learned as normal traffic."""
     attacks_dir = attacks_dir or raw_dir.parent / "attacks"
-    return [load_session(cfg, p, attacks_dir) for p in sorted(raw_dir.glob("*.csv"))]
+    sessions = []
+    for p in sorted(raw_dir.glob("*.csv")):
+        if not attack_log_path(attacks_dir, session_name(p)).exists():
+            print(f"skipping {p.name}: no attack log (no attacks that day? add a file with only the header)")
+            continue
+        s = load_session(cfg, p, attacks_dir)
+        ignore_after_gaps(s, cfg)
+        sessions.append(s)
+    return sessions
+
+
+def ignore_after_gaps(s: Session, cfg: dict) -> int:
+    """The first row after a hole in the recording may hold the packets of the whole hole
+    (or a fresh counter baseline). Mark it `ignore`; returns the number of holes."""
+    limit = cfg["daily"]["gap_steps"] * cfg["sampling"]["interval_s"] * 1000
+    after = np.flatnonzero(np.diff(s.ts_ms) > limit) + 1
+    s.labels[after] = IGNORE
+    return len(after)
 
 
 def day_of(s: Session, cfg: dict) -> str:

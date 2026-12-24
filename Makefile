@@ -27,13 +27,13 @@ evaluate:
 test:
 	$(PY) -m pytest -q
 
-# same pipeline on real lab data (data/raw, data/attacks, data/test)
+# model for the router from real data; test days = data/test and days from data.test_from on
 real:
 	$(PY) -m snn_ids.train
-	$(PY) -m snn_ids.export_routeros $(MODEL).int.json --replay $(firstword $(wildcard data/test/*.csv))
+	$(PY) -m snn_ids.export_routeros $(MODEL).int.json
 	$(PY) -m snn_ids.evaluate $(MODEL).int.json
 
-# home collection: nightly comparison SNN / random forest / threshold (tools/daily.sh = cron)
+# nightly comparison SNN / random forest / threshold (tools/daily.sh = cron)
 daily:
 	$(PY) -m snn_ids.daily
 

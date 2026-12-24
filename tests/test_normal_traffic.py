@@ -1,4 +1,4 @@
-"""lab/normal_traffic.py: packets, plan and the stdlib-only promise (runs on any lab PC)."""
+"""services/normal_traffic.py: packets, plan and the stdlib-only promise (runs in a bare container)."""
 import ast
 import random
 import struct
@@ -7,7 +7,7 @@ from argparse import Namespace
 
 from snn_ids.config import REPO
 
-sys.path.insert(0, str(REPO / "lab"))
+sys.path.insert(0, str(REPO / "services"))
 import normal_traffic as nt  # noqa: E402
 
 
@@ -37,12 +37,12 @@ def test_no_router_setup_needed():
     """Only actions that work on a default router: no SSH keys, no NTP/extra services."""
     for prof in nt.PROFILES.values():
         assert set(prof) == {"dns", "ping", "webfig", "files"}
-    src = (REPO / "lab" / "normal_traffic.py").read_text()
+    src = (REPO / "services" / "normal_traffic.py").read_text()
     assert '"ssh"' not in src and "123" not in src      # no ssh client call, no NTP port
 
 
 def test_stdlib_only():
-    tree = ast.parse((REPO / "lab" / "normal_traffic.py").read_text())
+    tree = ast.parse((REPO / "services" / "normal_traffic.py").read_text())
     mods = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)}
     mods |= {n.module.split(".")[0] for n in ast.walk(tree)
              if isinstance(n, ast.ImportFrom) and n.module and n.level == 0}

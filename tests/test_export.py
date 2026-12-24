@@ -95,7 +95,7 @@ def test_logging_action_names_letters_and_digits(cfg, net_and_model, tmp_path):
 
 
 def test_counters_is_minimal(cfg):
-    """Lab data collection: counting rules in input + snndata + topics=system, nothing else."""
+    """Data collection: counting rules in input + snndata + topics=system, nothing else."""
     text = gen_counters(cfg)
     code = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     adds = [ln for ln in code if " add " in ln]

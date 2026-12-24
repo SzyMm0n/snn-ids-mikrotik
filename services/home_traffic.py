@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Urozmaicony normalny ruch DO ROUTERA na dwa tygodnie w domu.
 
-Używa zapytań DNS, pingu i WebFig z lab/normal_traffic.py, a dokłada:
+Używa zapytań DNS, pingu i WebFig z normal_traffic.py, a dokłada:
   browse  "otwarcie strony": 2-6 zapytań DNS naraz
   ssh     zwykłe logowanie na konto tylko do odczytu; czasem najpierw 1-2 pomyłki w haśle
   winbox  samo otwarcie i zamknięcie połączenia TCP 8291 (bez logowania)
@@ -17,7 +17,7 @@ import argparse, collections, csv, os, random, socket, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, os.environ.get("SNN_REPO", "/opt/snn") + "/lab")
+sys.path.insert(0, os.environ.get("SNN_REPO", "/opt/snn") + "/services")
 import normal_traffic as lab  # noqa: E402
 
 # Średni odstęp w sekundach przy pełnym tempie (1.0).

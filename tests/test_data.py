@@ -154,3 +154,17 @@ def test_logger_stops_without_conntrack():
     r.api = Api()
     with pytest.raises(RuntimeError, match="total-entries"):
         r.read()
+
+
+def test_recording_without_attack_log_is_never_used_as_normal(cfg, tmp_path, capsys):
+    from snn_ids.labels import load_labeled_sessions
+    raw, atk = tmp_path / "raw", tmp_path / "attacks"
+    raw.mkdir(), atk.mkdir()
+    head = ",".join(["ts_unix_ms", *cfg["features"]["order"]])
+    rows = "\n".join(f"{t},0,0,0,0,0,0,0,5,0" for t in (2000, 4000, 40000, 42000))
+    for day in ("2026-01-01", "2026-01-02"):
+        (raw / f"{day}_dom_counters.csv").write_text(f"{head}\n{rows}\n")
+    (atk / "2026-01-01_dom_attacks.csv").write_text("start_iso,end_iso,type,notes\n")
+    (s,) = load_labeled_sessions(cfg, raw, atk)
+    assert s.name == "2026-01-01_dom" and "2026-01-02_dom" in capsys.readouterr().out
+    assert list(s.labels) == ["normal", "normal", IGNORE, "normal"]      # gap handled here too

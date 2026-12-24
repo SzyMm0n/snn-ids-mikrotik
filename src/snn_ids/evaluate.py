@@ -2,7 +2,8 @@
 
     python -m snn_ids.evaluate models/snn_ids_o1.int.json [--placeholder]
 
-Test sessions come from data/test/ (real, never augmented, never trained on). Writes
+Test sessions come from data/test/ and, from day `data.test_from` on, from data/raw/ (real,
+never augmented, never trained on). Writes
 reports/<model>.md with: detection rate per attack type, false alarms per hour of normal
 traffic, median time to detect, a confusion matrix (event level; meaningful for O = 3),
 and a timeline plot per session if matplotlib is installed.
@@ -18,7 +19,8 @@ import numpy as np
 from . import baseline
 from .config import data_dirs, load_config, repo_path
 from .intsim import IntSNN
-from .labels import ATTACK_TYPES, assert_no_synthetic, load_labeled_sessions
+from .labels import (ATTACK_TYPES, assert_no_synthetic, day_of, is_synthetic, is_test_day,
+                     load_labeled_sessions)
 from .metrics import Metrics
 
 
@@ -65,8 +67,11 @@ def evaluate(model_path: Path, cfg: dict, placeholder: bool) -> Path:
     dirs = data_dirs(cfg, placeholder)
     assert_no_synthetic([p.name for p in dirs["test"].glob("*.csv")], cfg, str(dirs["test"]))
     sessions = load_labeled_sessions(cfg, dirs["test"], dirs["attacks"])
+    if cfg["data"].get("test_from") and not placeholder:
+        sessions += [s for s in load_labeled_sessions(cfg, dirs["raw"], dirs["attacks"])
+                     if len(s) and not is_synthetic(s.name, cfg) and is_test_day(day_of(s, cfg), cfg)]
     if not sessions:
-        raise SystemExit(f"no test sessions in {dirs['test']}")
+        raise SystemExit(f"no test sessions in {dirs['test']} and no test days (data.test_from)")
     leak = set(model["training_data"]) & {s.name for s in sessions}
     if leak:
         raise SystemExit(f"test sessions were used for training: {leak}")
@@ -89,7 +94,7 @@ def evaluate(model_path: Path, cfg: dict, placeholder: bool) -> Path:
     L = []
     if placeholder or model.get("placeholder_data"):
         L += ["> **PLACEHOLDER DATA — these numbers are NOT results.** The model and/or the",
-              "> test set are synthetic (src/snn_ids/placeholder_data.py). Re-run on real lab",
+              "> test set are synthetic (src/snn_ids/placeholder_data.py). Re-run on real",
               "> sessions before reporting anything.", ""]
     L += [f"# Evaluation: {name}", "",
           f"- model: `{model_path.name}`, git `{model['git_hash']}`, selected epoch "

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Legion, z timera: pobiera protokoły ataków z Kali i wkłada je do kontenera snn-logger.
-# Na Kali tylko czyta. Instalacja: home/README.md, krok 6.
+# Na Kali tylko czyta. Instalacja: README.md, krok 6.
 #
 # - kopiuje tylko zakończone dni: w niepełnym protokole brakujące ataki wyglądałyby jak normalny ruch
 # - pliku w kontenerze nie zastępuje, jeśli ma on wiersze, których nie ma na Kali (ręczne "ignore")

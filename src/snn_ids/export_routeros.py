@@ -3,7 +3,7 @@
     python -m snn_ids.export_routeros models/snn_ids_o1.int.json [--replay data/test/x.csv --steps 300]
 
 Writes (all GENERATED, never edit by hand; edit config.yaml / this file and regenerate):
-  routeros/counters.rsc    snn-* passthrough counter rules + data syslog (lab data collection)
+  routeros/counters.rsc    snn-* passthrough counter rules + data syslog (data collection)
   routeros/snn_step.rsc    state globals and functions snnRead / snnCore / snnAct / snnStep /
                            snnReset / snnBench (one model step = $snnStep)
   routeros/install.rsc     imports the two above, suspect-source rules, logging, whitelist,
@@ -77,18 +77,18 @@ def _top_rule(match: str, comment: str) -> str:
 
 
 def gen_counters(cfg: dict) -> str:
-    """Lab data collection: counting rules + syslog of topic `system` to PC4. Nothing else."""
+    """Data collection: counting rules + syslog of topic `system` to snn-logger. Nothing else."""
     r = cfg["routeros"]
     m = counter_matchers(cfg)
     order = [f for f in feature_order(cfg) if _feature_kind(cfg, f) == "counter"]
     sl = r["syslog"]
     L = [GEN.rstrip(),
-         "# Lab data collection, the minimum: counting rules at the top of the input chain",
+         "# Data collection, the minimum: counting rules at the top of the input chain",
          f"# (passthrough: they only count, never drop) and syslog of topic `system` (SSH login",
-         f"# failures) to PC4, UDP {sl['data_port']}. Re-importing replaces them (idempotent).",
+         f"# failures) to snn-logger, UDP {sl['data_port']}. Re-importing replaces them (idempotent).",
          "#",
-         "# After the import set PC4's address (it comes from DHCP):",
-         f'#   /system logging action set [find name="{LOG_DATA}"] remote=<IP_PC4>',
+         "# The address comes from config.yaml (routeros.syslog.remote). To change it on the router:",
+         f'#   /system logging action set [find name="{LOG_DATA}"] remote=<IP>',
          "{",
          '  /ip firewall filter remove [find where comment~"^snn-"]',
          "  # place-before needs an existing rule: a temporary one if the input chain is empty",
@@ -114,7 +114,7 @@ def gen_counters(cfg: dict) -> str:
 
 def gen_source_rules(cfg: dict) -> str:
     """Phase 2 (naming the attacker): rules that put suspect sources into snn-src-* address
-    lists. Only part of install.rsc (deployment), not of the lab data collection."""
+    lists. Only part of install.rsc (deployment), not of the data collection."""
     r = cfg["routeros"]
     m = counter_matchers(cfg)
     to = r["suspect_timeout"]
@@ -448,18 +448,18 @@ def gen_install(cfg: dict) -> str:
     pol = r["script_policy"]
     sl = r["syslog"]
     L = [GEN.rstrip(),
-         "# Deployment (lab 2). Upload counters.rsc, snn_step.rsc and install.rsc to Files, then:",
+         "# Deployment. Upload counters.rsc, snn_step.rsc and install.rsc to Files, then:",
          "#   /import file-name=install.rsc",
-         "# and set PC4's address (from DHCP) in both remote logging actions:",
-         f'#   /system logging action set [find where name="{LOG_DATA}" or name="{LOG_ALERT}"] remote=<IP_PC4>',
-         "# Before: /system backup save name=before-snn. Idempotent: re-running replaces snn items.",
+         "# Both remote logging actions use routeros.syslog.remote (config.yaml). To change it:",
+         f'#   /system logging action set [find where name="{LOG_DATA}" or name="{LOG_ALERT}"] remote=<IP>',
+         "# Before: /system backup save name=before-snn-install. Idempotent: re-running replaces snn items.",
          "",
          "/import file-name=counters.rsc",
          "/import file-name=snn_step.rsc",
          "",
          gen_source_rules(cfg),
          "",
-         f"# logging: a memory buffer for snn output ({LOG_MEM}), alerts to PC4 ({LOG_ALERT})",
+         f"# logging: a memory buffer for snn output ({LOG_MEM}), alerts to snn-logger ({LOG_ALERT})",
          f"# ({LOG_DATA} belongs to counters.rsc)",
          f'/system logging remove [find where action="{LOG_MEM}" or action="{LOG_ALERT}"]',
          f'/system logging action remove [find where name="{LOG_MEM}" or name="{LOG_ALERT}"]',
@@ -491,9 +491,9 @@ def gen_uninstall() -> str:
     acts = (LOG_DATA, LOG_MEM, LOG_ALERT)
     return "\n".join([
         GEN.rstrip(),
-        "# Removes only what counters.rsc and install.rsc added. In the lab the router is",
-        "# restored from the backup instead:  /system backup load name=before-snn",
-        "# Not removed (added by hand): the snn-logger API user, the snn-read group and the",
+        "# Removes only what counters.rsc and install.rsc added. At home the router is",
+        "# restored from the backup instead:  /system backup load name=before-snn-home",
+        "# Not removed (added by home.rsc): the snn-logger API user, the snn-read group and the",
         '# API service setting:  /user remove [find name="snn-logger"] ;',
         '#   /user group remove [find name="snn-read"] ; /ip service set api disabled=yes',
         '/system scheduler remove [find where name~"^snn-"]',

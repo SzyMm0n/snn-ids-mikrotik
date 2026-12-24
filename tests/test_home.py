@@ -1,4 +1,4 @@
-"""home/: the kit stays consistent with the rest of the repo (nothing here talks to a network)."""
+"""Home infrastructure: the kit stays consistent with the rest of the repo (nothing here talks to a network)."""
 import importlib.util
 import os
 import random
@@ -12,7 +12,7 @@ import pytest
 from snn_ids.config import REPO
 from snn_ids.labels import load_session
 
-HOME = REPO / "home"
+HOME = REPO
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def test_installer_uses_files_that_exist():
 
 
 def test_router_answers_every_name_the_generator_asks_for(traffic):
-    names = re.findall(r"dns static add name=(\S+)", (HOME / "router" / "home.rsc").read_text())
+    names = re.findall(r"dns static add name=(\S+)", (HOME / "routeros" / "home.rsc").read_text())
     assert sorted(names) == sorted(traffic.lab.DNS_NAMES)
 
 

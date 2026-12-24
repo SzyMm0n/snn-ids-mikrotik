@@ -29,8 +29,8 @@ from .augment import augment
 from .config import data_dirs, load_config, repo_path
 from .forest import Forest
 from .intsim import IntSNN
-from .labels import (ATTACK_TYPES, IGNORE, Session, assert_no_synthetic, attack_log_path,
-                     day_of, is_synthetic, is_test_day, load_session, session_name)
+from .labels import (ATTACK_TYPES, Session, assert_no_synthetic, attack_log_path, day_of,
+                     ignore_after_gaps, is_synthetic, is_test_day, load_session, session_name)
 from .metrics import Metrics
 from .train import fit, split_sessions
 
@@ -38,15 +38,6 @@ MODELS = ("snn", "forest", "threshold")
 
 
 # ---------- loading ----------
-
-def ignore_after_gaps(s: Session, cfg: dict) -> int:
-    """The first row after a hole in the recording may hold the packets of the whole hole
-    (or a fresh counter baseline). Mark it `ignore`; returns the number of holes."""
-    limit = cfg["daily"]["gap_steps"] * cfg["sampling"]["interval_s"] * 1000
-    after = np.flatnonzero(np.diff(s.ts_ms) > limit) + 1
-    s.labels[after] = IGNORE
-    return len(after)
-
 
 def load_days(cfg: dict, raw_dir: Path, attacks_dir: Path, today: str | None) -> tuple[dict, list[str]]:
     """{day: [sessions]} and notes. Skips what would poison the result: a day still being

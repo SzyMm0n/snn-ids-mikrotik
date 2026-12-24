@@ -1,6 +1,6 @@
-"""Laptop-side notifier: listens for the router's remote-syslog messages and shows every
+"""Listener in the snn-logger container (service snn-alerts): listens for the router's remote-syslog messages and shows every
 `snn-alert` line on the console and as a desktop notification (notify-send, if present).
-No internet needed: the router sends to this laptop over the lab LAN.
+No internet needed: the router sends to this machine inside VLAN 88.
 
     python -m snn_ids.alert_listener [--port 5515]
 

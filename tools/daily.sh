@@ -4,9 +4,9 @@
 # cron (00:30, po zamknięciu pliku z dnia):
 #   30 0 * * * /sciezka/do/snn-ids-mikrotik/tools/daily.sh
 #
-# Jeśli logger działa na innej maszynie, ustaw w cronie, skąd kopiować (katalog data/ loggera,
-# logowanie kluczem SSH):
-#   30 0 * * * SNN_DATA_SRC=user@logger:/opt/snn/data /sciezka/do/.../tools/daily.sh
+# Ustaw w cronie, skąd kopiować: katalog z podkatalogami raw/ i attacks/, lokalny
+# albo przez SSH (logowanie kluczem):
+#   30 0 * * * SNN_DATA_SRC=<katalog z raw/ i attacks/> /sciezka/do/.../tools/daily.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p reports/daily

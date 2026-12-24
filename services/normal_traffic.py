@@ -1,37 +1,20 @@
 #!/usr/bin/env python3
-"""Normal (benign) lab traffic for the SNN-IDS data sessions. Standard library only;
-runs on Windows, Linux and macOS (Python 3.8+). Launchers: lab/start_normal.ps1 (Windows)
-and lab/start_normal.sh (Linux/macOS).
+"""Basic normal (benign) actions towards the router. Standard library only (Python 3.8+).
 
-The SNN only sees traffic sent TO the router (input chain), so most actions here talk to the
-router: DNS queries, ping of the gateway and opening the WebFig page. Downloads from the file
-server make the lab realistic but pass THROUGH the router and are not counted.
-
-It needs NO router configuration beyond the defaults: no SSH keys, no extra users, no extra
-services. A DNS query that gets no answer still counts as normal UDP traffic to the router.
-Admin logins (WinBox, a mistyped SSH password) are done by hand, see lab/NORMAL_TRAFFIC.md.
+services/home_traffic.py builds the two-week home traffic on top of this file: it uses the
+DNS, ping and WebFig actions and the DNS_NAMES list (routeros/home.rsc answers those names).
+The SNN only sees traffic sent TO the router (input chain). Downloads from the optional file
+server pass THROUGH the router and are not counted.
 
 Every action is a random (Poisson) process with a mean interval per profile, with idle
 breaks like a real user. Every action is logged to a CSV, so a false alarm can later be
-matched against what the PCs were doing.
+matched against what the machine was doing.
 
-    # PC1 - file server: serve sample files on :8080 and generate its own small traffic
-    python3 lab/normal_traffic.py serve --dir lab/files &
-    python3 lab/normal_traffic.py run --profile fileserver --router 192.168.88.1
+By hand, without home_traffic.py (--dry-run shows the plan and sends nothing):
 
-    # PC2 - ordinary user
-    python3 lab/normal_traffic.py run --profile user --router 192.168.88.1 \
-        --fileserver http://192.168.88.20:8080
-
-    # PC3 - Kali while still behaving as a normal user
-    python3 lab/normal_traffic.py run --profile kali --router 192.168.88.1 \
-        --fileserver http://192.168.88.20:8080
-
-    # see the plan without sending anything
-    python3 lab/normal_traffic.py run --profile user --router 192.168.88.1 --dry-run --duration 3600
+    python3 services/normal_traffic.py run --profile user --router 192.168.88.1 --dry-run --duration 3600
 
 Stop with Ctrl-C. Change a rate with e.g. --rate dns=5 --rate ping=0 (0 = off).
-See lab/NORMAL_TRAFFIC.md for the activities, paths and schedule.
 """
 from __future__ import annotations
 
@@ -229,7 +212,7 @@ def main() -> None:
     r.add_argument("--dry-run", action="store_true", help="print the plan, send nothing")
     r.add_argument("-v", "--verbose", action="store_true")
     s = sub.add_parser("serve", help="file server with sample files (PC1)")
-    s.add_argument("--dir", default="lab/files")
+    s.add_argument("--dir", default="files")
     s.add_argument("--port", type=int, default=8080)
     args = ap.parse_args()
     if args.cmd == "run" and args.dry_run and args.duration == float("inf"):

@@ -1,5 +1,5 @@
 # Optional checks for the RB2011 (RouterOS 7.10), hand-written, not generated. Read-only except
-# for a temporary global. Run in a lab:  /import file-name=checks.rsc  and copy the answers into
+# for a temporary global. Run on the router:  /import file-name=checks.rsc  and copy the answers into
 # config.yaml (the "UNVERIFIED" notes). 2) and 3) are already verified on the RB2011.
 
 :put "--- 1) right shift on a negative number (the design never relies on it) ---"

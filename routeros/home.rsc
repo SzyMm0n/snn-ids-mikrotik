@@ -34,7 +34,7 @@
   /ip dhcp-server set [find] lease-time=30m
 
   # DNS bez internetu: router sam odpowiada na nazwy, o które pyta generator
-  # (lista DNS_NAMES w lab/normal_traffic.py). Nikt się z tymi adresami nie łączy;
+  # (lista DNS_NAMES w services/normal_traffic.py). Nikt się z tymi adresami nie łączy;
   # 192.0.2.x to zakres zarezerwowany do przykładów.
   /ip dns set allow-remote-requests=yes
   /ip dns static remove [find where comment="snn-dns"]

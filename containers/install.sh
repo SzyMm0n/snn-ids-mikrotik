@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stawia trzy kontenery LXC do zbierania danych SNN-IDS. Uruchom jako root na Legionie:
-#   home/containers/install.sh
+#   containers/install.sh
 # Kontenery dostają na chwilę adres z sieci domowej (DHCP), żeby pobrać pakiety i repo,
 # a potem są przełączane na stałe do samego VLAN-u 88. Sieci hosta skrypt nie zmienia.
 set -euo pipefail
@@ -122,7 +122,7 @@ cat <<T
 
 GOTOWE. Kontenery działają w VLAN $VLAN.
 
-Teraz router (home/README.md, krok 3). Hasła do dwóch kont, wklej w terminalu MikroTika
+Teraz router (README.md, krok 3). Hasła do dwóch kont, wklej w terminalu MikroTika
 PO zaimportowaniu home.rsc:
 
   /user set [find name="snn-logger"] password=$PASS disabled=no
