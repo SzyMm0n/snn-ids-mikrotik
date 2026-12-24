@@ -1,0 +1,7 @@
+[Unit]
+Description=SNN-IDS: protokoły ataków z Kali do kontenera snn-logger
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/snn-attacks-pull

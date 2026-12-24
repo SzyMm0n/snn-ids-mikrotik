@@ -1,5 +1,6 @@
 """home/: the kit stays consistent with the rest of the repo (nothing here talks to a network)."""
 import importlib.util
+import os
 import random
 import re
 import subprocess
@@ -24,7 +25,8 @@ def traffic(monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["containers/install.sh", "containers/provision.sh",
-                                  "monitoring/snn-health", "monitoring/snn-watch"])
+                                  "monitoring/snn-health", "monitoring/snn-watch",
+                                  "services/snn-attacks-pull"])
 def test_shell_syntax(path):
     subprocess.run(["bash", "-n", str(HOME / path)], check=True)
 
@@ -66,3 +68,76 @@ def test_home_recording_and_attack_log_match_the_pipeline(cfg, tmp_path):
     s = load_session(cfg, raw, tmp_path)
     assert s.name == "2026-01-01_dom"
     assert np.sum(s.labels == "flood") == 15 and np.sum(s.labels == "scan") == 15
+
+
+# ---------- snn-attacks-pull, with stand-ins for rsync, pct and curl ----------
+
+HEAD = "start_iso,end_iso,type,notes\n"
+ROW = '2026-01-0{d}T10:00:00+01:00,2026-01-0{d}T10:00:30+01:00,{t},"x; y"\n'
+STUBS = {
+    "rsync": '[ -z "$RSYNC_FAIL" ] || exit 12\ncp "$FAKE_KALI"/* "${@: -1}"',
+    "pct": 'cmd=$1; shift 2\ncase $cmd in push) cp "$1" "$2" ;; exec) shift; "$@" ;; esac',
+    "curl": 'printf "%s\\n" "$@" >> "$CURL_LOG"',
+}
+
+
+@pytest.fixture
+def pull(tmp_path):
+    for d in ("bin", "kali", "ct"):
+        (tmp_path / d).mkdir()
+    for name, body in STUBS.items():
+        p = tmp_path / "bin" / name
+        p.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        p.chmod(0o755)
+    (tmp_path / "watch.conf").write_text("CT_LOGGER=881\nNTFY_URL=http://ntfy.invalid/x\n")
+    (tmp_path / "attacks.conf").write_text(f"KALI=u@kali.invalid\nDST={tmp_path / 'ct'}\n")
+
+    def run(now, **env):
+        log = tmp_path / "curl.log"
+        log.unlink(missing_ok=True)
+        r = subprocess.run([str(HOME / "services" / "snn-attacks-pull")], capture_output=True, text=True, env={
+            **os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "SNN_NOW": now,
+            "SNN_WATCH_CONF": str(tmp_path / "watch.conf"), "FAKE_KALI": str(tmp_path / "kali"),
+            "SNN_ATTACKS_CONF": str(tmp_path / "attacks.conf"), "CURL_LOG": str(log), "RSYNC_FAIL": "", **env})
+        return r.returncode, log.read_text() if log.exists() else ""
+    run.kali, run.ct = tmp_path / "kali", tmp_path / "ct"
+    return run
+
+
+def _name(d):
+    return f"2026-01-0{d}_dom_attacks.csv"
+
+
+def test_pull_copies_finished_days_only(pull):
+    for d in (1, 2):
+        (pull.kali / _name(d)).write_text(HEAD + ROW.format(d=d, t="scan"))
+    (pull.kali / "notes_attacks.csv").write_text("x")
+    assert pull("2026-01-02 12:00") == (0, "")              # day 2 still running
+    assert [p.name for p in pull.ct.iterdir()] == [_name(1)]
+    assert pull("2026-01-02 23:40") == (0, "")
+    assert sorted(p.name for p in pull.ct.iterdir()) == [_name(1), _name(2)]
+    assert pull("2026-01-03 00:15") == (0, "")              # second run: nothing to do
+
+
+def test_pull_extends_but_never_drops_rows(pull):
+    one, two = HEAD + ROW.format(d=1, t="scan"), HEAD + ROW.format(d=1, t="scan") + ROW.format(d=1, t="flood")
+    kali, ct = pull.kali / _name(1), pull.ct / _name(1)
+    kali.write_text(two), ct.write_text(one)
+    assert pull("2026-01-01 23:40")[0] == 0 and ct.read_text() == two
+    edited = two + ROW.format(d=1, t="ignore")              # added by hand in the container
+    ct.write_text(edited)
+    assert pull("2026-01-01 23:40")[0] == 0 and ct.read_text() == edited
+    kali.write_text(HEAD + ROW.format(d=1, t="flood"))
+    rc, alert = pull("2026-01-01 23:40")
+    assert rc == 1 and _name(1) in alert and ct.read_text() == edited
+
+
+def test_pull_reports_missing_broken_and_unreachable(pull):
+    rc, alert = pull("2026-01-01 23:40")
+    assert rc == 1 and "brak protokołu za 2026-01-01" in alert
+    (pull.kali / _name(1)).write_text(HEAD + ROW.format(d=1, t="ddos"))
+    rc, alert = pull("2026-01-01 23:40")
+    assert rc == 1 and "zły nagłówek albo typ" in alert and not list(pull.ct.iterdir())
+    (pull.ct / _name(1)).write_text(HEAD)
+    rc, alert = pull("2026-01-01 23:40", RSYNC_FAIL="1")
+    assert rc == 1 and "nie udało się pobrać" in alert

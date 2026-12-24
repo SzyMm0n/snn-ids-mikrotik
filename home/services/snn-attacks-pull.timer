@@ -1,0 +1,9 @@
+[Unit]
+Description=SNN-IDS: protokoły ataków z Kali (23:40, druga próba 00:15)
+[Timer]
+OnCalendar=*-*-* 23:40:00
+OnCalendar=*-*-* 00:15:00
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target

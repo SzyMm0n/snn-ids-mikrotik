@@ -16,5 +16,5 @@ start_iso,end_iso,type,notes
 Każda podakcja ma osobny wiersz. Atak spóźniony o ponad 10 minut nie jest wykonywany,
 a w protokole zostaje wiersz `ignore`.
 
-Skrypt zapisuje protokół tylko na Kali i sam go nigdzie nie kopiuje. Protokół musi trafić do
-katalogu `attacks/` obok `raw/` przed przebiegiem nocnym, inaczej potok pominie ten dzień.
+Skrypt ataków zapisuje protokół tylko na Kali. Do kontenera `snn-logger` przenosi go co noc
+`snn-attacks-pull` ([`home/README.md`](../README.md), krok 6). Bez protokołu potok pominie ten dzień.

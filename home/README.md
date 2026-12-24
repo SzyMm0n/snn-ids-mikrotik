@@ -15,7 +15,7 @@ opis modelu i potoku w [`PIPELINE.md`](../PIPELINE.md).
 
 | Maszyna | Rola | Adres w VLAN 88 | Usługi |
 |---|---|---|---|
-| Legion, `vmbr0.88` | wejście na router, nadzór | 192.168.88.5 | `snn-watch.timer` (co 5 min), `snn-daily.timer` (8:00), `chrony` |
+| Legion, `vmbr0.88` | wejście na router, nadzór | 192.168.88.5 | `snn-watch.timer` (co 5 min), `snn-daily.timer` (8:00), `snn-attacks-pull.timer` (23:40 i 00:15), `chrony` |
 | 881 `snn-logger` | logger, syslog, alerty, czas | 192.168.88.250 | `snn-logger`, `snn-alerts`, `snn-newday.timer` (północ), `snn-ntp` |
 | 882 `snn-user1` | użytkownik „dom": wieczory i weekendy | 192.168.88.21 | `snn-traffic` |
 | 883 `snn-user2` | użytkownik „biuro": dni robocze | 192.168.88.22 | `snn-traffic` |
@@ -31,7 +31,7 @@ opis modelu i potoku w [`PIPELINE.md`](../PIPELINE.md).
 | Katalog | Zawartość |
 |---|---|
 | [`containers/`](containers/) | `install.sh` (Legion), `provision.sh` (wnętrze kontenera, tworzy też usługi systemd), `settings.conf` |
-| [`services/`](services/) | generator normalnego ruchu; korzysta z `lab/normal_traffic.py` |
+| [`services/`](services/) | generator normalnego ruchu (korzysta z `lab/normal_traffic.py`), `snn-attacks-pull` z timerem (protokoły z Kali) |
 | [`monitoring/`](monitoring/) | `snn-health` (w kontenerze), `snn-watch` (na Legionie, powiadomienia ntfy) |
 | [`router/`](router/) | `home.rsc`, dodatek do `routeros/counters.rsc` |
 | [`attacks/`](attacks/README.md) | tylko opis protokołu ataków |
@@ -201,6 +201,46 @@ snn-watch export /root/snn  # kopia wszystkich danych
 Pierwszego dnia zrób też jedno błędne logowanie `ssh test@192.168.88.1`: w CSV `ssh_fail` powinno
 pokazać 1. Zrób `export` co kilka dni na inny komputer, bo Legion ma jeden dysk.
 
+## Krok 6. Protokoły ataków z Kali
+
+`snn-attacks-pull` działa na Legionie, bo Kali nie może sama połączyć się z Legionem (reguła
+`iptables` z kroku 2). O 23:40, po ostatnim ataku, pobiera protokoły i wkłada je do kontenera
+`snn-logger`; o 00:15 próbuje drugi raz. Kopiuje tylko zakończone dni i nie usuwa wierszy
+dopisanych ręcznie w kontenerze. Brak protokołu, zły format lub brak połączenia zgłasza przez ntfy.
+
+Ruch Legion → Kali nie przechodzi przez liczniki routera, bo obie maszyny są w tej samej sieci.
+
+**Kali.** Zainstaluj `rsync` i włącz SSH (`sudo systemctl enable --now ssh`).
+
+**Legion**, jako root, w katalogu repozytorium. Osobny klucz, bez hasła, bo używa go timer:
+
+```sh
+apt install rsync
+ssh-keygen -t ed25519 -N '' -C snn-attacks -f /root/.ssh/snn-attacks
+cat /root/.ssh/snn-attacks.pub
+```
+
+**Kali**, w `~/.ssh/authorized_keys` jedna linia: klucz działa tylko z Legiona i tylko do odczytu
+tego katalogu (ścieżkę do `rrsync` pokaże `command -v rrsync`):
+
+```
+restrict,from="192.168.88.5",command="/usr/bin/rrsync -ro /home/<użytkownik>/MikroTikLab/data/attacks" <zawartość snn-attacks.pub>
+```
+
+**Legion.** Pierwsze połączenie zapisuje klucz hosta Kali; porównaj odcisk z tym, co na Kali pokaże
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Potem `rrsync` odmówi, i tak ma być:
+
+```sh
+ssh -i /root/.ssh/snn-attacks <użytkownik>@192.168.88.40
+echo 'KALI=<użytkownik>@192.168.88.40' > /etc/snn-attacks.conf
+install -m 755 home/services/snn-attacks-pull /usr/local/bin/
+install -m 644 home/services/snn-attacks-pull.service home/services/snn-attacks-pull.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now snn-attacks-pull.timer
+```
+
+Sprawdzenie: `snn-attacks-pull` od razu kopiuje wszystkie zakończone dni i wypisuje `OK` przy każdym
+nowym pliku. Późniejsze przebiegi: `journalctl -u snn-attacks-pull`.
+
 ## Droga danych
 
 ```
@@ -243,14 +283,13 @@ Wynik rano: `reports/daily/latest.md`. Błędy: `reports/daily/cron.log`.
 
 - gdzie działa potok: zestaw tworzy tylko trzy kontenery z tabeli,
 - jak potok czyta dane z `snn-logger`: konto `snn` jest systemowe, bez hasła i klucza SSH.
-  Gotowa droga to `snn-watch export KATALOG` na Legionie; dane są wtedy w `KATALOG/logger/`,
-- co kopiuje protokół z Kali (`~/MikroTikLab/data/attacks/`) do `/var/lib/snn/attacks/`
-  w `snn-logger` przed 00:30.
+  Gotowa droga to `snn-watch export KATALOG` na Legionie; dane są wtedy w `KATALOG/logger/`.
 
 ## Gdy router przestanie wysyłać dane
 
 Po dziurze dłuższej niż 3 kroki pierwszy wiersz sam dostaje etykietę `ignore`. Jeśli w czasie
-wysycenia zostały jakieś niepewne wiersze, dopisz do protokołu ataków wiersz typu `ignore`
+wysycenia zostały jakieś niepewne wiersze, dopisz na końcu protokołu ataków w `snn-logger`
+(`/var/lib/snn/attacks/`), po 00:15 następnego dnia, wiersz typu `ignore`
 z początkiem i końcem dziury. Zapisany początek floodu zostaje atakiem.
 
 ## Cofnięcie
@@ -258,7 +297,7 @@ z początkiem i końcem dziury. Zapisany początek floodu zostaje atakiem.
 Router: `/system backup load name=before-snn-home`. Legion (kasuje dane, najpierw `export`):
 
 ```sh
-systemctl disable --now snn-watch.timer snn-daily.timer
+systemctl disable --now snn-watch.timer snn-daily.timer snn-attacks-pull.timer
 ifdown vmbr0.88      # potem usuń jego wpis z /etc/network/interfaces
 for i in 881 882 883; do pct stop $i; pct destroy $i; done
 ```
