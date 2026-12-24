@@ -76,6 +76,7 @@ snn-ids/
     raw/                    # lab CSVs (one per session)
     attacks/                # attack logs (one per session)
     test/                   # held-out real sessions — NEVER augmented, NEVER trained on
+  home/                     # home collection kit: containers, services, monitoring (no attack code)
   models/                   # saved float + integer models (JSON for the integer one)
   reports/
   tests/

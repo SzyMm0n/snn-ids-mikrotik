@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Sprawdza, czy kontener naprawdę robi swoje. Wypisuje OK / PROBLEM; kod 1 = jest problem.
+ROLE=$(cat /etc/snn-role)
+D=/var/lib/snn
+RC=0
+ok()  { echo "OK       $*"; }
+bad() { echo "PROBLEM  $*"; RC=1; }
+svc() { if systemctl is-active -q "$1"; then ok "usługa $1"; else bad "usługa $1 nie działa"; fi; }
+age() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
+
+if [ "$ROLE" = logger ]; then
+  svc snn-logger; svc snn-alerts; svc snn-ntp; svc snn-newday.timer
+  csv=$(find "$D/raw" -name '*_counters.csv' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+  if [ -z "$csv" ]; then
+    bad "brak danych: logger jeszcze nie połączył się z routerem (journalctl -u snn-logger)"
+  else
+    a=$(age "$csv")
+    if [ "$a" -le 30 ]; then ok "ostatni wiersz danych ${a} s temu, wierszy dziś: $(( $(wc -l < "$csv") - 1 ))"
+    else bad "brak nowych danych od ${a} s (router wyłączony? kabel? logger stoi?)"; fi
+    # próba syslogu od końca do końca: wysyłamy linię i sprawdzamy, czy logger ją zapisał
+    raw=${csv%_counters.csv}_syslog_raw.log
+    p="snn-health-probe-$$-$RANDOM"
+    ( echo "$p" > /dev/udp/127.0.0.1/5514 ) 2>/dev/null
+    sleep 1.5
+    if tail -n 200 "$raw" 2>/dev/null | grep -q "$p"; then ok "syslog odbiera i zapisuje"
+    else bad "syslog nie zapisał próbnej linii (UDP 5514)"; fi
+  fi
+else
+  svc snn-traffic
+  f="$D/normal_$ROLE.csv"
+  if [ ! -s "$f" ]; then bad "generator jeszcze nic nie zrobił"
+  else
+    a=$(age "$f")     # w nocy bywa cicho przez kilkanaście minut
+    if [ "$a" -le 2700 ]; then ok "ostatnia czynność ${a} s temu"; else bad "generator milczy od ${a} s"; fi
+    if tail -n 20 "$f" | grep -qE ',(ok|reply)\s*$'; then ok "router odpowiada"
+    else bad "router nie odpowiada (adres z DHCP? ip -br a)"; fi
+    s=$(grep ',ssh,' "$f" | tail -n 3)
+    if [ "$(grep -c . <<<"$s")" = 3 ] && ! grep -qE ',ok\s*$' <<<"$s"; then
+      bad "logowanie SSH nie działa (konto snn-gosc na routerze włączone?)"; fi
+  fi
+fi
+use=$(df --output=pcent "$D" | tail -1 | tr -dc 0-9)
+if [ "$use" -lt 85 ]; then ok "dysk zajęty w ${use}%"; else bad "dysk zajęty w ${use}%"; fi
+exit $RC

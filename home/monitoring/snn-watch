@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Nadzór z poziomu Legiona:  snn-watch status | check | daily | test | export KATALOG
+#   status  pokaż stan teraz            check  z timera: alert tylko przy zmianie stanu
+#   daily   raport z wczoraj            test   wyślij próbny alert
+#   export  skopiuj wszystkie dane z kontenerów do KATALOGU
+set -uo pipefail
+CONF=${SNN_WATCH_CONF:-/etc/snn-watch.conf}
+STATE=${SNN_WATCH_STATE:-/var/lib/snn-watch.state}
+# shellcheck source=/dev/null
+. "$CONF"
+
+notify() { # tytuł treść
+  echo "$1: $2"
+  [ -n "${NTFY_URL:-}" ] || return 0
+  curl -fsS -m 15 -H "Title: $1" --data-raw "$2" "$NTFY_URL" >/dev/null || echo "nie udało się wysłać alertu"
+}
+report() { # wypisuje pełny stan, kod 1 = jest problem
+  local rc=0 pair id name
+  for pair in "$CT_LOGGER:logger" "$CT_USER1:dom" "$CT_USER2:biuro"; do
+    id=${pair%%:*}; name=${pair#*:}
+    echo "[$name, kontener $id]"
+    if ! pct status "$id" 2>/dev/null | grep -q running; then echo "PROBLEM  kontener $name nie działa"; rc=1; continue; fi
+    timeout 60 pct exec "$id" -- /usr/local/bin/snn-health || rc=1
+  done
+  echo "[Legion]"
+  if chronyc tracking 2>/dev/null | grep -q 'Leap status *: Normal'; then echo "OK       zegar zsynchronizowany"
+  else echo "PROBLEM  zegar Legiona niezsynchronizowany"; rc=1; fi
+  return $rc
+}
+case "${1:-status}" in
+  status) report ;;
+  check)
+    old=$(cat "$STATE" 2>/dev/null || echo ok)
+    if out=$(report); then new=ok; else new=problem; fi
+    echo "$out"
+    if [ "$new" != "$old" ]; then
+      if [ $new = problem ]; then notify "SNN: PROBLEM" "$(grep '^PROBLEM' <<<"$out" || echo "kontrola nie dokończyła się")"
+      else notify "SNN: OK" "Wszystko znowu działa."; fi
+      echo $new > "$STATE"
+    fi ;;
+  daily)
+    day=$(date -d yesterday +%F)
+    n=$(pct exec "$CT_LOGGER" -- sh -c "tail -n +2 /var/lib/snn/raw/${day}_dom_counters.csv 2>/dev/null | wc -l" || echo 0)
+    # doba ma 43200 kroków po 2 s
+    notify "SNN: raport $day" "Zapisano ${n:-0} z 43200 wierszy ($(( ${n:-0} * 100 / 43200 ))%). Stan teraz: $(report >/dev/null && echo OK || echo PROBLEM)" ;;
+  test) notify "SNN: test" "Alerty działają." ;;
+  export)
+    dst=${2:?podaj katalog}; mkdir -p "$dst"
+    for pair in "$CT_LOGGER:logger" "$CT_USER1:dom" "$CT_USER2:biuro"; do
+      mkdir -p "$dst/${pair#*:}"
+      pct exec "${pair%%:*}" -- tar -C /var/lib/snn -cf - . | tar -C "$dst/${pair#*:}" -xf - || exit 1
+    done
+    echo "skopiowano do $dst" ;;
+  *) echo "użycie: snn-watch status|check|daily|test|export KATALOG" >&2; exit 2 ;;
+esac
