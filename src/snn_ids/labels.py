@@ -12,6 +12,7 @@ File names: snn_logger.py writes <session>_counters.csv and attack_log.py writes
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -128,6 +129,17 @@ def load_session(cfg: dict, raw_csv: Path, attacks_dir: Path) -> Session:
 def load_labeled_sessions(cfg: dict, raw_dir: Path, attacks_dir: Path | None = None) -> list[Session]:
     attacks_dir = attacks_dir or raw_dir.parent / "attacks"
     return [load_session(cfg, p, attacks_dir) for p in sorted(raw_dir.glob("*.csv"))]
+
+
+def day_of(s: Session, cfg: dict) -> str:
+    """Local calendar day (ISO) on which the recording starts."""
+    tz = ZoneInfo(cfg["labels"]["attack_log_timezone"])
+    return datetime.fromtimestamp(int(s.ts_ms[0]) / 1000, tz).date().isoformat()
+
+
+def is_test_day(day: str, cfg: dict) -> bool:
+    start = cfg["data"].get("test_from")
+    return start is not None and day >= str(start)
 
 
 def is_synthetic(name: str, cfg: dict) -> bool:

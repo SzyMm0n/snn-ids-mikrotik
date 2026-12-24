@@ -3,6 +3,7 @@
 Wykrywacz ataków, który działa **na samym routerze**. Router co 2 sekundy liczy pakiety,
 a mała sieć neuronowa (SNN, liczona tylko na liczbach całkowitych) decyduje, czy to atak.
 Jak to wszystko działa w środku: [`PIPELINE.md`](PIPELINE.md).
+Zbieranie danych w domu (gałąź `home`): [`home/README.md`](home/README.md).
 
 Mamy tylko jeden router: **RB2011 z RouterOS 7.10**, dostępny na 2-godzinnych zajęciach.
 Nie ma routera testowego, więc wszystko, co da się zrobić bez routera, robimy w domu.

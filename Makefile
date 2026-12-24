@@ -3,7 +3,7 @@ PY      ?= .venv/bin/python
 MODEL   ?= models/$(shell $(PY) -c "import yaml;print(yaml.safe_load(open('config.yaml'))['model']['name'])")
 REPLAY  ?= $(firstword $(wildcard data/placeholder/test/*.csv))
 
-.PHONY: demo placeholder train export evaluate test real clean venv
+.PHONY: daily final demo placeholder train export evaluate test real clean venv
 
 venv:
 	uv venv --python 3.12 .venv
@@ -32,6 +32,14 @@ real:
 	$(PY) -m snn_ids.train
 	$(PY) -m snn_ids.export_routeros $(MODEL).int.json --replay $(firstword $(wildcard data/test/*.csv))
 	$(PY) -m snn_ids.evaluate $(MODEL).int.json
+
+# home collection: nightly comparison SNN / random forest / threshold (tools/daily.sh = cron)
+daily:
+	$(PY) -m snn_ids.daily
+
+# once, at the very end: the same comparison on the test days + verdict
+final:
+	$(PY) -m snn_ids.daily --final
 
 clean:
 	rm -rf data/placeholder models/*.json models/*.pt reports/*.md reports/*.png

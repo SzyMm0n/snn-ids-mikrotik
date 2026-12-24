@@ -67,6 +67,25 @@ zapisuje alert, a PC4 go wyświetla.
 `make demo` używa **udawanych** danych (`data/placeholder/`). Jego wyniki niczego nie
 dowodzą; raport mówi o tym w pierwszej linii.
 
+### Przebieg nocny (zbieranie danych w domu)
+
+| Co | Polecenie |
+|---|---|
+| porównanie modeli na wszystkich dniach | `make daily` (cron: `tools/daily.sh`) |
+| ocena końcowa, **raz**, na dniach testowych | `make final` |
+
+`make daily` sprawdza trzy modele na tych samych danych: SNN, las losowy (`forest.py`) i prosty
+próg (`baseline.py`). Każdy dzień ocenia model, który go nie widział (walidacja krzyżowa po
+dniach). Wyniki trafiają do `reports/daily/`: `latest.md` (raport), `history.csv` (historia).
+
+- **Lepiej czy gorzej niż wczoraj?** Porównujemy tylko dni wspólne dla obu przebiegów, bo nowy
+  dzień to też nowe, może trudniejsze, ataki.
+- **Dni testowe:** ustaw `data.test_from` w `config.yaml`. Od tej daty nagrania nie są używane
+  ani w treningu, ani w przebiegu nocnym, tylko w `make final`.
+- **Kryteria sukcesu** (`success` w `config.yaml`) ustalamy przed `make final`.
+- Nagranie bez protokołu ataków jest pomijane. W dniu bez ataków zostaw plik z nagłówkiem.
+- Las losowy służy tylko do porównania. Na router się nie zmieści.
+
 ## 5. Co jest na routerze
 
 | Skrypt | Kiedy | Co robi |
@@ -100,6 +119,7 @@ Ostatni etap (blokowanie atakującego) jest domyślnie wyłączony:
 | `src/snn_ids/intsim.py` | **wzorcowy** model na liczbach całkowitych |
 | `src/snn_ids/export_routeros.py` | generator skryptów `.rsc` |
 | `src/snn_ids/baseline.py`, `evaluate.py`, `metrics.py` | porównanie i raport |
+| `src/snn_ids/daily.py`, `forest.py`, `tools/daily.sh` | przebieg nocny i las losowy |
 | `src/snn_ids/router_tools.py`, `alert_listener.py` | narzędzia na PC4 w lab 2 |
 | `tools/make_synthetic.py` | dane syntetyczne z prawdziwych nagrań (tylko do treningu) |
 | `tests/` | testy; `rsc_translate.py` uruchamia wygenerowany skrypt routera jako Python |

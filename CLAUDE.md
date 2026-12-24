@@ -70,6 +70,8 @@ snn-ids/
     export_routeros.py      # integer weights → routeros/snn_step.rsc
     baseline.py             # simple threshold rule for comparison
     evaluate.py             # metrics + report
+    forest.py               # random forest, comparison only (never on the router)
+    daily.py                # nightly cross-validated comparison; --final = test days
   data/
     raw/                    # lab CSVs (one per session)
     attacks/                # attack logs (one per session)

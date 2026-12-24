@@ -73,6 +73,8 @@ data:
   synthetic_root: data/synthetic   # tools/make_synthetic.py output (syn_*); TRAINING ONLY,
                                    # used by `train --include-synthetic`, never in data/test
   synthetic_prefix: syn_
+  test_from: null           # e.g. "2026-12-29": recordings from this day on are TEST data, even
+                            # if they lie in data/raw (home collection syncs everything there)
   val_fraction: 0.25        # sessions held out for validation (split BY SESSION before augmenting)
 
 placeholder:
@@ -137,3 +139,22 @@ baseline:
 
 evaluate:
   detect_grace_steps: 5     # an alert up to this many steps after a window still counts
+
+forest:                     # random forest, comparison model only (never runs on the router)
+  window_steps: 15          # features: current step + sum and max over this many last steps
+  trees: 100
+  min_samples_leaf: 5
+  max_samples: 100000       # rows drawn per tree (keeps 10 days x 24 h quick)
+  thresholds: [0.3, 0.5, 0.7, 0.9]   # tried on the validation days, like the SNN's epochs
+  seed: 5
+
+daily:                      # python -m snn_ids.daily
+  min_days: 3               # test + validation + training need one day each
+  max_folds: 5              # days are split into at most this many cross-validation folds
+  gap_steps: 3              # a hole longer than this: the first row after it becomes `ignore`
+
+success:                    # PROPOSED criteria - agree on them BEFORE looking at data/test
+  min_events: 20            # fewer attack windows than this: no verdict
+  min_detection_rate: 0.9
+  max_fa_per_hour: 0.1      # about 2 false alarms per day
+  max_gap_to_forest: 0.05   # SNN detection rate may be at most this much below the forest

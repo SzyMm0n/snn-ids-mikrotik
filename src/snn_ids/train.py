@@ -26,8 +26,8 @@ from .augment import augment
 from .config import data_dirs, git_hash, load_config, repo_path
 from .features import feature_order, scale_np, shifts_caps
 from .intsim import IntSNN
-from .labels import (ATTACK_TYPES, IGNORE, Session, assert_no_synthetic, is_synthetic,
-                     load_labeled_sessions)
+from .labels import (ATTACK_TYPES, IGNORE, Session, assert_no_synthetic, day_of, is_synthetic,
+                     is_test_day, load_labeled_sessions)
 from .metrics import Metrics
 from .model import SNN
 
@@ -82,6 +82,11 @@ def load_training_sessions(cfg: dict, placeholder: bool, include_synthetic: bool
     if syn_in_raw and verbose:
         print(f"skipping {len(syn_in_raw)} synthetic session(s) found in data/raw "
               f"(use --include-synthetic, which reads {cfg['data']['synthetic_root']})")
+    held = [s.name for s in sessions if len(s) and is_test_day(day_of(s, cfg), cfg)]
+    if held:
+        sessions = [s for s in sessions if s.name not in held]
+        if verbose:
+            print(f"not training on {held}: test days (data.test_from)")
     if include_synthetic:
         root = repo_path(cfg["data"]["synthetic_root"])
         syn = load_labeled_sessions(cfg, root / "raw", root / "attacks")
@@ -94,19 +99,15 @@ def load_training_sessions(cfg: dict, placeholder: bool, include_synthetic: bool
     return sessions
 
 
-def train(cfg: dict, placeholder: bool, verbose: bool = True,
-          include_synthetic: bool = False) -> dict:
+def fit(tr: list[Session], val: list[Session], aug: list[Session], cfg: dict,
+        verbose: bool = True) -> tuple[dict, dict]:
+    """Train on `tr` + `aug`, pick the epoch on `val`. Returns (integer model, float state).
+    Writes nothing to disk (also used by daily.py for cross-validation)."""
     t = cfg["train"]
     torch.manual_seed(t["seed"])
     rng = np.random.default_rng(t["seed"])
     shifts, caps = shifts_caps(cfg)
     outputs = cfg["model"]["outputs"]
-
-    sessions = load_training_sessions(cfg, placeholder, include_synthetic, verbose)
-    if not sessions:
-        raise SystemExit("no training sessions found")
-    tr, val = split_sessions(sessions, cfg["data"]["val_fraction"], t["seed"])
-    aug = augment(tr, cfg)
     pool = tr + aug
     if verbose:
         print(f"train sessions {[s.name for s in tr]}\nval sessions   {[s.name for s in val]}\n"
@@ -167,6 +168,18 @@ def train(cfg: dict, placeholder: bool, verbose: bool = True,
     score, model, epoch = best
     model["selected_epoch"] = epoch
     model["validation_data"] = [s.name for s in val]
+    if verbose:
+        print(f"best epoch {epoch} (score {score:.3f})")
+    return model, best_state
+
+
+def train(cfg: dict, placeholder: bool, verbose: bool = True,
+          include_synthetic: bool = False) -> dict:
+    sessions = load_training_sessions(cfg, placeholder, include_synthetic, verbose)
+    if not sessions:
+        raise SystemExit("no training sessions found")
+    tr, val = split_sessions(sessions, cfg["data"]["val_fraction"], cfg["train"]["seed"])
+    model, best_state = fit(tr, val, augment(tr, cfg), cfg, verbose)
     model["placeholder_data"] = placeholder
     model["synthetic_data"] = include_synthetic
     name = cfg["model"]["name"]
@@ -176,7 +189,7 @@ def train(cfg: dict, placeholder: bool, verbose: bool = True,
     torch.save(best_state, out / f"{name}.pt")
     baseline.save(baseline.fit(tr, cfg), out / f"{name}.baseline.json")
     if verbose:
-        print(f"best epoch {epoch} (score {score:.3f}) -> models/{name}.int.json")
+        print(f"-> models/{name}.int.json")
     return model
 
 
