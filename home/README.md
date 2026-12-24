@@ -205,7 +205,7 @@ pokazać 1. Zrób `export` co kilka dni na inny komputer, bo Legion ma jeden dys
 
 ```
 router ──► snn-logger: /var/lib/snn/raw/<data>_dom_counters.csv ──┐
-Kali ────► protokół:   <data>_dom_attacks.csv ────────────────────┴─► potok: tools/daily.sh (cron)
+Kali: ~/MikroTikLab/data/attacks/<data>_dom_attacks.csv ──────────┴─► potok: tools/daily.sh (cron)
 ```
 
 1. Jedna sesja to jeden dzień (ok. 2 MB, 43 200 wierszy). Nazwa sesji w obu plikach musi być
@@ -244,7 +244,8 @@ Wynik rano: `reports/daily/latest.md`. Błędy: `reports/daily/cron.log`.
 - gdzie działa potok: zestaw tworzy tylko trzy kontenery z tabeli,
 - jak potok czyta dane z `snn-logger`: konto `snn` jest systemowe, bez hasła i klucza SSH.
   Gotowa droga to `snn-watch export KATALOG` na Legionie; dane są wtedy w `KATALOG/logger/`,
-- kto kopiuje protokół z Kali do `/var/lib/snn/attacks/` przed 00:30.
+- co kopiuje protokół z Kali (`~/MikroTikLab/data/attacks/`) do `/var/lib/snn/attacks/`
+  w `snn-logger` przed 00:30.
 
 ## Gdy router przestanie wysyłać dane
 

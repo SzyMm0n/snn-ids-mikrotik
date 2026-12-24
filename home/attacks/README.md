@@ -6,7 +6,7 @@ nie zawiera kodu ataków. Skrypt leży tylko na maszynie Kali. Tu jest to, co mu
 - Jedyny cel: router `192.168.88.1`, za zgodą właściciela.
 - 2–4 ataki na dobę o losowych godzinach, co najmniej 60 minut przerwy, ostatni start do 22:59.
 - Jeden atak to dwie podakcje różnych typów (`scan`, `bruteforce`, `flood`), 10–30 s przerwy.
-- Protokół: `<data>_dom_attacks.csv`. Nazwa sesji `<data>_dom` jest taka sama jak w loggerze.
+- Protokół na Kali: `~/MikroTikLab/data/attacks/YYYY-MM-DD_dom_attacks.csv`. Nazwa sesji `YYYY-MM-DD_dom` jest taka sama jak w loggerze.
 
 ```
 start_iso,end_iso,type,notes
